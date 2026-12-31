@@ -1,0 +1,32 @@
+# nixtrack
+
+Shows where a nixpkgs package is in its update cycle: upstream release, update
+queue, bot run, pull request, channels.
+
+Needs Go 1.25 or later. No other dependencies.
+
+    go run .
+    # or
+    go build && ./nixtrack -addr 127.0.0.1:8080 -pkg kubexporter
+
+`-pkg` is optional. Without it the page starts empty and waits for a package name.
+
+Then open http://127.0.0.1:8080. Other packages: `/?pkg=NAME`. JSON: `/api/status?pkg=NAME`.
+
+Use `-addr :8080` to reach it from other devices. There is no login, so keep it
+on a trusted network.
+
+`GITHUB_TOKEN` is optional; a token without any scopes is enough. Without one,
+GitHub allows 60 API calls an hour, so GitHub data is cached for 15 minutes
+(3 minutes with a token). That covers one or two packages.
+
+## Sources
+
+| Data | Source |
+|---|---|
+| Release, PRs, channel list, version per channel | GitHub REST API |
+| Latest builds | Hydra JSON API (`/api/latestbuilds`) |
+| Queue, bot logs | Parsed from nixpkgs-update-logs.nixos.org, which has no API |
+
+Only packages in `pkgs/by-name` with a literal `version = "..."` are supported.
+The expected run date is the last run plus the queue's cycle time: an estimate.

@@ -1,0 +1,188 @@
+package main
+
+import (
+	"cmp"
+	"html"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// The update queue and the bot logs have no API. This file parses the
+// generated queue table, the nginx directory index and the plain-text logs.
+
+type QueueEntry struct {
+	Position int    `json:"position"`
+	Old      string `json:"old,omitempty"`
+	New      string `json:"new,omitempty"`
+	Source   string `json:"source,omitempty"`
+}
+
+type Queue struct {
+	Total     int          `json:"total"`
+	Updated   string       `json:"updated"`
+	CycleDays float64      `json:"cycleDays"`
+	Entries   []QueueEntry `json:"entries"`
+}
+
+type Run struct {
+	Date    string    `json:"date"`
+	Time    time.Time `json:"time"`
+	URL     string    `json:"url"`
+	Outcome string    `json:"outcome"` // pr, current, waiting, failed, running, unknown
+	Old     string    `json:"old,omitempty"`
+	New     string    `json:"new,omitempty"`
+	PR      int       `json:"pr,omitempty"`
+	Reason  string    `json:"reason,omitempty"`
+}
+
+var (
+	rowRe     = regexp.MustCompile(`(?s)<tr>\s*<td>\s*(\d+)\s*</td>\s*<td>\s*([^<]*?)\s*</td>\s*<td>(.*?)</td>`)
+	updatedRe = regexp.MustCompile(`last updated:\s*([0-9-]+ [0-9:]+ UTC)`)
+	cycleRe   = regexp.MustCompile(`cycle time:\s*([0-9.]+) days`)
+	tagRe     = regexp.MustCompile(`<[^>]*>`)
+
+	indexRe = regexp.MustCompile(`href="(\d{4}-\d\d-\d\d)\.log"[^>]*>[^<]*</a>\s+(\d\d-\w{3}-\d{4} \d\d:\d\d)`)
+
+	prRe      = regexp.MustCompile(`(?m)^(?:\S+ )?https://(?:api\.github\.com/repos|github\.com)/NixOS/nixpkgs/pulls?/(\d+)\s*$`)
+	anyPRRe   = regexp.MustCompile(`NixOS/nixpkgs/(?:pull|pulls|issues)/(\d+)`)
+	diffOldRe = regexp.MustCompile(`(?m)^-\s*version = "([^"]+)"`)
+	diffNewRe = regexp.MustCompile(`(?m)^\+\s*version = "([^"]+)"`)
+	arrowRe   = regexp.MustCompile(`(?:^|[\s"'(])v?(\d+\.[\w.+-]*\w)["']? (?:->|→) ["']?v?(\d+\.[\w.+-]*\w)`)
+	pkgVerRe  = regexp.MustCompile(`version\s*=\s*"([^"]+)"`)
+	ownerRe   = regexp.MustCompile(`owner\s*=\s*"([^"]+)"`)
+	repoRe    = regexp.MustCompile(`repo\s*=\s*"([^"]+)"`)
+	numRe     = regexp.MustCompile(`\d+|[a-zA-Z]+`)
+)
+
+func parseQueue(body, pkg string) Queue {
+	var q Queue
+	if m := updatedRe.FindStringSubmatch(body); m != nil {
+		q.Updated = m[1]
+	}
+	if m := cycleRe.FindStringSubmatch(body); m != nil {
+		q.CycleDays, _ = strconv.ParseFloat(m[1], 64)
+	}
+	q.Entries = []QueueEntry{}
+	for _, m := range rowRe.FindAllStringSubmatch(body, -1) {
+		n, _ := strconv.Atoi(m[1])
+		q.Total = max(q.Total, n)
+		if html.UnescapeString(m[2]) != pkg {
+			continue
+		}
+		e := QueueEntry{Position: n}
+		f := strings.Fields(html.UnescapeString(tagRe.ReplaceAllString(m[3], "")))
+		// "0 1" is the placeholder used by packages with an updateScript.
+		if len(f) >= 2 && !(f[0] == "0" && f[1] == "1") {
+			e.Old, e.New = f[0], f[1]
+		}
+		if len(f) >= 3 && strings.HasPrefix(f[2], "https://") {
+			e.Source = f[2]
+		}
+		q.Entries = append(q.Entries, e)
+	}
+	return q
+}
+
+// parseIndex returns runs oldest first.
+func parseIndex(body, base string) []Run {
+	runs := []Run{}
+	for _, m := range indexRe.FindAllStringSubmatch(body, -1) {
+		t, err := time.Parse("02-Jan-2006 15:04", m[2])
+		if err != nil {
+			continue
+		}
+		runs = append(runs, Run{Date: m[1], Time: t, URL: base + m[1] + ".log", Outcome: "unknown"})
+	}
+	return runs
+}
+
+func atoi(s string) int { n, _ := strconv.Atoi(s); return n }
+
+// parseLog classifies one bot log, using the messages in nixpkgs-update's Update.hs.
+func parseLog(r *Run, body string, now time.Time) {
+	if o, n := diffOldRe.FindStringSubmatch(body), diffNewRe.FindStringSubmatch(body); o != nil && n != nil {
+		r.Old, r.New = o[1], n[1]
+	} else if m := arrowRe.FindStringSubmatch(body); m != nil {
+		r.Old, r.New = m[1], m[2]
+	}
+	has := func(s string) bool { return strings.Contains(body, s) }
+	switch {
+	case has("There might already be an open PR"), has("An auto update branch exists with an equal or greater version"):
+		r.Outcome, r.Reason = "waiting", "An update PR or branch already exists"
+		if i := strings.Index(body, "There might already be an open PR"); i >= 0 {
+			if m := anyPRRe.FindStringSubmatch(body[i:]); m != nil {
+				r.PR = atoi(m[1])
+			}
+		}
+	case has("Successfully finished processing") && prRe.MatchString(body):
+		all := prRe.FindAllStringSubmatch(body, -1)
+		r.Outcome, r.PR = "pr", atoi(all[len(all)-1][1])
+	case has("The diff was empty after rewrites"), has("Package version did not change"):
+		r.Outcome, r.Reason = "current", "No newer version found"
+	case now.Sub(r.Time) < 30*time.Minute:
+		r.Outcome, r.Reason = "running", "Log is still being written"
+	default:
+		r.Outcome, r.Reason = "failed", failReason(body)
+	}
+}
+
+func failReason(body string) string {
+	lines := strings.Split(strings.TrimSpace(body), "\n")
+	for _, want := range []string{"requires go >=", "hash mismatch", "error:", "Error"} {
+		for _, l := range lines {
+			if strings.Contains(l, want) {
+				return clip(l)
+			}
+		}
+	}
+	return clip(lines[len(lines)-1])
+}
+
+func clip(s string) string {
+	r := []rune(strings.TrimSpace(s))
+	if len(r) > 220 {
+		return string(r[:220]) + "…"
+	}
+	return string(r)
+}
+
+func first(re *regexp.Regexp, s string) string {
+	if m := re.FindStringSubmatch(s); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
+// cmpVer compares versions numerically, so 0.10.8 is newer than 0.9.1.
+// A letter suffix (1.0.0-rc1) sorts before the plain release.
+func cmpVer(a, b string) int {
+	x, y := numRe.FindAllString(a, -1), numRe.FindAllString(b, -1)
+	for i := 0; i < max(len(x), len(y)); i++ {
+		p, q := "0", "0"
+		if i < len(x) {
+			p = x[i]
+		}
+		if i < len(y) {
+			q = y[i]
+		}
+		pn, pe := strconv.Atoi(p)
+		qn, qe := strconv.Atoi(q)
+		switch {
+		case pe == nil && qe == nil:
+			if c := cmp.Compare(pn, qn); c != 0 {
+				return c
+			}
+		case pe != nil && qe != nil:
+			if c := cmp.Compare(p, q); c != 0 {
+				return c
+			}
+		case pe != nil:
+			return -1
+		default:
+			return 1
+		}
+	}
+	return 0
+}
