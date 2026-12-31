@@ -118,6 +118,54 @@
           "store_path": "/nix/store/svd08syzb5bgjjba8grbf15zzx9l2j14-golangci-lint-2.16.0"
         }
       }
+    },
+    "ko@0.19.1": {
+      "last_modified": "2026-12-30T06:52:16Z",
+      "resolved": "github:NixOS/nixpkgs/c844c734907996d0ba3628f9b4815934b41e6248#ko",
+      "source": "devbox-search",
+      "version": "0.19.1",
+      "systems": {
+        "aarch64-darwin": {
+          "outputs": [
+            {
+              "name": "out",
+              "path": "/nix/store/cwyyg6qs3s3pi9zm10yys121mh0fsv5r-ko-0.19.1",
+              "default": true
+            }
+          ],
+          "store_path": "/nix/store/cwyyg6qs3s3pi9zm10yys121mh0fsv5r-ko-0.19.1"
+        },
+        "aarch64-linux": {
+          "outputs": [
+            {
+              "name": "out",
+              "path": "/nix/store/64yi78f5saiyb8y1vg09qvkbf090c44l-ko-0.19.1",
+              "default": true
+            }
+          ],
+          "store_path": "/nix/store/64yi78f5saiyb8y1vg09qvkbf090c44l-ko-0.19.1"
+        },
+        "x86_64-darwin": {
+          "outputs": [
+            {
+              "name": "out",
+              "path": "/nix/store/1f5j1chicqia1cz9ycgjbd25pbmc61as-ko-0.19.1",
+              "default": true
+            }
+          ],
+          "store_path": "/nix/store/1f5j1chicqia1cz9ycgjbd25pbmc61as-ko-0.19.1"
+        },
+        "x86_64-linux": {
+          "outputs": [
+            {
+              "name": "out",
+              "path": "/nix/store/nkir58jnz7z70872xmdfi04i7ndkpb0m-ko-0.19.1",
+              "default": true
+            }
+          ],
+          "store_path": "/nix/store/nkir58jnz7z70872xmdfi04i7ndkpb0m-ko-0.19.1"
+        }
+      }
     }
   }
 }

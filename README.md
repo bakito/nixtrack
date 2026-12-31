@@ -16,6 +16,13 @@ the queue and log index pages.
 With [Task](https://taskfile.dev) (included in the devbox environment):
 `task lint`, `task test`, `task build`, `task run -- -pkg kubexporter`.
 
+Container image, built with [ko](https://ko.build) into the local Docker daemon:
+
+    task image
+    docker run --rm -p 8080:8080 -e GITHUB_TOKEN ko.local/nixtrack -addr :8080
+
+`-addr :8080` is needed in a container, because the default only listens on localhost.
+
 Then open http://127.0.0.1:8080. Other packages: `/?pkg=NAME`. JSON: `/api/status?pkg=NAME`.
 
 Use `-addr :8080` to reach it from other devices. There is no login, so keep it
