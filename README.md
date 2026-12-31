@@ -13,6 +13,9 @@ the queue and log index pages.
 
 `-pkg` is optional. Without it the page starts empty and waits for a package name.
 
+With [Task](https://taskfile.dev) (included in the devbox environment):
+`task lint`, `task test`, `task build`, `task run -- -pkg kubexporter`.
+
 Then open http://127.0.0.1:8080. Other packages: `/?pkg=NAME`. JSON: `/api/status?pkg=NAME`.
 
 Use `-addr :8080` to reach it from other devices. There is no login, so keep it

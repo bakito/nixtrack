@@ -42,7 +42,9 @@ var (
 	updatedRe = regexp.MustCompile(`last updated:\s*([0-9-]+ [0-9:]+ UTC)`)
 	cycleRe   = regexp.MustCompile(`cycle time:\s*([0-9.]+) days`)
 
-	prRe      = regexp.MustCompile(`(?m)^(?:\S+ )?https://(?:api\.github\.com/repos|github\.com)/NixOS/nixpkgs/pulls?/(\d+)\s*$`)
+	prRe = regexp.MustCompile(
+		`(?m)^(?:\S+ )?https://(?:api\.github\.com/repos|github\.com)/NixOS/nixpkgs/pulls?/(\d+)\s*$`,
+	)
 	anyPRRe   = regexp.MustCompile(`NixOS/nixpkgs/(?:pull|pulls|issues)/(\d+)`)
 	diffOldRe = regexp.MustCompile(`(?m)^-\s*version = "([^"]+)"`)
 	diffNewRe = regexp.MustCompile(`(?m)^\+\s*version = "([^"]+)"`)
@@ -79,7 +81,7 @@ func parseQueue(body, pkg string) Queue {
 		e := QueueEntry{Position: n}
 		f := strings.Fields(td.Eq(2).Text())
 		// "0 1" is the placeholder used by packages with an updateScript.
-		if len(f) >= 2 && !(f[0] == "0" && f[1] == "1") {
+		if len(f) >= 2 && (f[0] != "0" || f[1] != "1") {
 			e.Old, e.New = f[0], f[1]
 		}
 		if len(f) >= 3 && strings.HasPrefix(f[2], "https://") {
@@ -177,7 +179,7 @@ func first(re *regexp.Regexp, s string) string {
 // A letter suffix (1.0.0-rc1) sorts before the plain release.
 func cmpVer(a, b string) int {
 	x, y := numRe.FindAllString(a, -1), numRe.FindAllString(b, -1)
-	for i := 0; i < max(len(x), len(y)); i++ {
+	for i := range max(len(x), len(y)) {
 		p, q := "0", "0"
 		if i < len(x) {
 			p = x[i]

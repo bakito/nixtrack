@@ -1,0 +1,8 @@
+{
+  "$schema": "https://raw.githubusercontent.com/jetify-com/devbox/0.23.3/.schema/devbox.schema.json",
+  "packages": {
+    "golangci-lint": "2.16.0",
+    "go":            "1.27.5",
+    "go-task":       "3.53.1"
+  }
+}

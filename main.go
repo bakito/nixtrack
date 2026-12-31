@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -21,6 +20,8 @@ import (
 	"time"
 
 	"github.com/google/go-github/v94/github"
+
+	_ "embed"
 )
 
 //go:embed index.html
@@ -77,7 +78,7 @@ func memo[T any](ctx context.Context, a *App, key string, ttl time.Duration, fn 
 	v, err := fn()
 	<-a.sem
 	if ctx.Err() != nil && err != nil {
-		return zero, err // do not cache a cancelled request
+		return zero, err // do not cache a canceled request
 	}
 	e.at, e.err = time.Now(), err
 	if err == nil {
@@ -99,7 +100,7 @@ func (a *App) get(ctx context.Context, u, accept string, ttl time.Duration) (str
 }
 
 func (a *App) fetch(ctx context.Context, u, accept string) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", u, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, http.NoBody)
 	if err != nil {
 		return "", err
 	}
@@ -116,9 +117,9 @@ func (a *App) fetch(ctx context.Context, u, accept string) (string, error) {
 	switch {
 	case err != nil:
 		return "", err
-	case res.StatusCode == 404:
+	case res.StatusCode == http.StatusNotFound:
 		return "", errNotFound
-	case res.StatusCode != 200:
+	case res.StatusCode != http.StatusOK:
 		return "", fmt.Errorf("HTTP %d from %s", res.StatusCode, req.URL.Host)
 	}
 	return string(b), nil
@@ -237,7 +238,14 @@ func (a *App) branches(ctx context.Context) ([]string, error) {
 }
 
 func (a *App) status(ctx context.Context, pkg string) *Status {
-	s := &Status{Package: pkg, Checked: time.Now().UTC(), Errors: map[string]string{}, Runs: []Run{}, PRs: []PR{}, Builds: []Build{}}
+	s := &Status{
+		Package: pkg,
+		Checked: time.Now().UTC(),
+		Errors:  map[string]string{},
+		Runs:    []Run{},
+		PRs:     []PR{},
+		Builds:  []Build{},
+	}
 	var mu sync.Mutex
 	fail := func(k string, err error) {
 		if err != nil {
@@ -252,7 +260,7 @@ func (a *App) status(ctx context.Context, pkg string) *Status {
 		if err == nil {
 			q := parseQueue(b, pkg)
 			if q.Total == 0 {
-				err = errors.New("the queue page format was not recognised")
+				err = errors.New("the queue page format was not recognized")
 			} else {
 				s.Queue = &q
 			}
@@ -285,7 +293,13 @@ func (a *App) status(ctx context.Context, pkg string) *Status {
 				c := Channel{Name: b}
 				path := fmt.Sprintf("pkgs/by-name/%s/%s/package.nix", strings.ToLower(pkg[:min(2, len(pkg))]), pkg)
 				body, err := memo(ctx, a, "gh:file:"+b+":"+path, a.apiTTL, func() (string, error) {
-					f, _, _, err := a.gh.Repositories.GetContents(ctx, "NixOS", "nixpkgs", path, &github.RepositoryContentGetOptions{Ref: b})
+					f, _, _, err := a.gh.Repositories.GetContents(
+						ctx,
+						"NixOS",
+						"nixpkgs",
+						path,
+						&github.RepositoryContentGetOptions{Ref: b},
+					)
 					if err != nil {
 						return "", ghErr(err)
 					}
@@ -369,7 +383,7 @@ func (a *App) prs(ctx context.Context, pkg string) ([]PR, error) {
 	out := []PR{}
 	res, err := memo(ctx, a, "gh:search:"+pkg, a.apiTTL, func() (*github.IssuesSearchResult, error) {
 		r, _, err := a.gh.Search.Issues(ctx, "repo:NixOS/nixpkgs is:pr in:title "+pkg,
-			&github.SearchOptions{Sort: "created", Order: "desc", ListOptions: github.ListOptions{PerPage: 30}})
+			&github.SearchOptions{Sort: "created", Order: "desc", PerPage: 30})
 		return r, ghErr(err)
 	})
 	if err != nil {
@@ -380,7 +394,14 @@ func (a *App) prs(ctx context.Context, pkg string) ([]PR, error) {
 		if !title.MatchString(i.GetTitle()) {
 			continue
 		}
-		p := PR{Number: i.GetNumber(), Title: i.GetTitle(), State: i.GetState(), Author: i.GetUser().GetLogin(), Created: i.GetCreatedAt().Time, URL: i.GetHTMLURL()}
+		p := PR{
+			Number:  i.GetNumber(),
+			Title:   i.GetTitle(),
+			State:   i.GetState(),
+			Author:  i.GetUser().GetLogin(),
+			Created: i.GetCreatedAt().Time,
+			URL:     i.GetHTMLURL(),
+		}
 		if l := i.GetPullRequestLinks(); l != nil && l.MergedAt != nil {
 			p.Merged, p.State = &l.MergedAt.Time, "merged"
 		}
@@ -468,9 +489,11 @@ func newApp(token, ghBase string) (*App, error) {
 
 func (a *App) routes(def string) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Write(indexHTML)
+		if _, err := w.Write(indexHTML); err != nil {
+			slog.Warn("writing page", "err", err)
+		}
 	})
 	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) {
 		pkg := r.URL.Query().Get("pkg")
@@ -487,7 +510,9 @@ func (a *App) routes(def string) http.Handler {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
-		json.NewEncoder(w).Encode(a.status(r.Context(), pkg))
+		if err := json.NewEncoder(w).Encode(a.status(r.Context(), pkg)); err != nil {
+			slog.Warn("writing status", "pkg", pkg, "err", err)
+		}
 	})
 	return mux
 }

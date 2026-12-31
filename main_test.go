@@ -38,10 +38,11 @@ var logs = map[string]string{
 }
 
 func fake(t *testing.T, ghDown bool) *App {
+	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		if ghDown && (strings.HasPrefix(p, "/repos") || strings.HasPrefix(p, "/search")) {
-			w.WriteHeader(403)
+			w.WriteHeader(http.StatusForbidden)
 			return
 		}
 		switch {
@@ -55,7 +56,10 @@ func fake(t *testing.T, ghDown bool) *App {
 		case strings.HasSuffix(p, ".log"):
 			fmt.Fprint(w, logs[strings.TrimSuffix(strings.TrimPrefix(p, "/kubexporter/"), ".log")])
 		case strings.Contains(p, "matching-refs"):
-			fmt.Fprint(w, `[{"ref":"refs/heads/nixos-25.11"},{"ref":"refs/heads/nixos-26.05"},{"ref":"refs/heads/nixos-26.11"},{"ref":"refs/heads/nixos-26.11-small"},{"ref":"refs/heads/nixos-unstable"}]`)
+			fmt.Fprint(
+				w,
+				`[{"ref":"refs/heads/nixos-25.11"},{"ref":"refs/heads/nixos-26.05"},{"ref":"refs/heads/nixos-26.11"},{"ref":"refs/heads/nixos-26.11-small"},{"ref":"refs/heads/nixos-unstable"}]`,
+			)
 		case strings.HasSuffix(p, "/pkgs/by-name/ku/kubexporter/package.nix"):
 			v := "0.10.8"
 			if r.URL.Query().Get("ref") == "nixos-26.05" {
@@ -64,13 +68,19 @@ func fake(t *testing.T, ghDown bool) *App {
 			nix := fmt.Sprintf("version = %q; owner = \"bakito\"; repo = \"kubexporter\";", v)
 			fmt.Fprintf(w, `{"type":"file","encoding":"base64","content":%q}`, base64.StdEncoding.EncodeToString([]byte(nix)))
 		case strings.HasSuffix(p, "/releases/latest"):
-			fmt.Fprint(w, `{"tag_name":"v0.11.1","published_at":"2026-12-24T10:00:00Z","html_url":"https://github.com/bakito/kubexporter/releases/tag/v0.11.1"}`)
+			fmt.Fprint(
+				w,
+				`{"tag_name":"v0.11.1","published_at":"2026-12-24T10:00:00Z","html_url":"https://github.com/bakito/kubexporter/releases/tag/v0.11.1"}`,
+			)
 		case p == "/search/issues":
-			fmt.Fprint(w, `{"items":[{"number":584505,"title":"kubexporter: 0.9.1 -> 0.10.8","state":"closed","html_url":"https://github.com/NixOS/nixpkgs/pull/584505","created_at":"2026-11-07T14:12:00Z","user":{"login":"r-ryantm"},"pull_request":{"merged_at":"2026-11-09T09:00:00Z"}}]}`)
+			fmt.Fprint(
+				w,
+				`{"items":[{"number":584505,"title":"kubexporter: 0.9.1 -> 0.10.8","state":"closed","html_url":"https://github.com/NixOS/nixpkgs/pull/584505","created_at":"2026-11-07T14:12:00Z","user":{"login":"r-ryantm"},"pull_request":{"merged_at":"2026-11-09T09:00:00Z"}}]}`,
+			)
 		case p == "/api/latestbuilds":
 			fmt.Fprint(w, `[{"id":1,"nixname":"kubexporter-0.10.8","buildstatus":0,"timestamp":1798000000}]`)
 		default:
-			w.WriteHeader(404)
+			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
 	t.Cleanup(srv.Close)
@@ -87,12 +97,12 @@ func states(s *Status) string {
 	for _, x := range s.Stages {
 		o = append(o, x.State)
 	}
-	return strings.Join(o, " ")
+	return strings.Join(o, ",") // no spaces: dupword would flag repeated states
 }
 
 func TestQueuedUpdate(t *testing.T) {
 	s := fake(t, false).status(context.Background(), "kubexporter")
-	if got := states(s); got != "done active pending pending pending" {
+	if got := states(s); got != "done,active,pending,pending,pending" {
 		t.Fatalf("stages %q", got)
 	}
 	if s.Target != "0.11.1" || s.Master != "0.10.8" || s.Stages[1].Text != "Position 5535 of 28400" {
@@ -132,17 +142,27 @@ func TestLaterStages(t *testing.T) {
 		if state == "merged" {
 			pr.Merged = &m
 		}
-		s := &Status{Master: master, Checked: m, Release: &Release{Version: "0.11.1"}, Errors: map[string]string{}, PRs: []PR{pr},
-			Runs:     []Run{{New: "0.11.1", Outcome: "pr", PR: 1, Time: m}},
-			Channels: []Channel{{Name: "master", Version: master}, {Name: "nixos-unstable", Version: unstable}, {Name: "nixos-26.05", Version: "0.8.4"}}}
+		s := &Status{
+			Master:  master,
+			Checked: m,
+			Release: &Release{Version: "0.11.1"},
+			Errors:  map[string]string{},
+			PRs:     []PR{pr},
+			Runs:    []Run{{New: "0.11.1", Outcome: "pr", PR: 1, Time: m}},
+			Channels: []Channel{
+				{Name: "master", Version: master},
+				{Name: "nixos-unstable", Version: unstable},
+				{Name: "nixos-26.05", Version: "0.8.4"},
+			},
+		}
 		derive(s)
 		return s
 	}
 	for _, c := range [][4]string{
-		{"0.10.8", "0.10.8", "open", "done done done active pending"},
-		{"0.10.8", "0.10.8", "closed", "done done done failed pending"},
-		{"0.11.1", "0.10.8", "merged", "done done done done active"},
-		{"0.11.1", "0.11.1", "merged", "done done done done done"},
+		{"0.10.8", "0.10.8", "open", "done,done,done,active,pending"},
+		{"0.10.8", "0.10.8", "closed", "done,done,done,failed,pending"},
+		{"0.11.1", "0.10.8", "merged", "done,done,done,done,active"},
+		{"0.11.1", "0.11.1", "merged", "done,done,done,done,done"},
 	} {
 		if got := states(mk(c[0], c[1], c[2])); got != c[3] {
 			t.Errorf("%v: got %q", c, got)
@@ -154,8 +174,15 @@ func TestCmpVer(t *testing.T) {
 	for _, c := range []struct {
 		a, b string
 		w    int
-	}{{"0.10.8", "0.9.1", 1}, {"0.11.1", "0.11.1", 0}, {"1.0.0-rc1", "1.0.0", -1}, {"1.0", "1.0.1", -1},
-		{"0-unstable-2026-02-01", "0-unstable-2026-01-15", 1}, {"unstable-2026-02-01", "unstable-2026-01-15", 1}, {"unstable-2026-01-15", "1.0", -1}} {
+	}{
+		{"0.10.8", "0.9.1", 1},
+		{"0.11.1", "0.11.1", 0},
+		{"1.0.0-rc1", "1.0.0", -1},
+		{"1.0", "1.0.1", -1},
+		{"0-unstable-2026-02-01", "0-unstable-2026-01-15", 1},
+		{"unstable-2026-02-01", "unstable-2026-01-15", 1},
+		{"unstable-2026-01-15", "1.0", -1},
+	} {
 		if g := cmpVer(c.a, c.b); g != c.w {
 			t.Errorf("%s %s = %d", c.a, c.b, g)
 		}
@@ -164,7 +191,11 @@ func TestCmpVer(t *testing.T) {
 
 func TestBadName(t *testing.T) {
 	w := httptest.NewRecorder()
-	fake(t, false).routes("kubexporter").ServeHTTP(w, httptest.NewRequest("GET", "/api/status?pkg=../x", nil))
+	fake(
+		t,
+		false,
+	).routes("kubexporter").
+		ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/status?pkg=../x", nil))
 	if w.Code != 400 {
 		t.Fatal(w.Code)
 	}
@@ -172,7 +203,7 @@ func TestBadName(t *testing.T) {
 
 func TestNoDefault(t *testing.T) {
 	w := httptest.NewRecorder()
-	fake(t, false).routes("").ServeHTTP(w, httptest.NewRequest("GET", "/api/status", nil))
+	fake(t, false).routes("").ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/status", nil))
 	if w.Code != http.StatusNoContent || w.Body.Len() != 0 {
 		t.Fatalf("got %d %q, want 204 and no body", w.Code, w.Body.String())
 	}
@@ -183,5 +214,5 @@ func TestPreview(t *testing.T) {
 	if os.Getenv("PREVIEW") == "" {
 		t.Skip()
 	}
-	http.ListenAndServe("127.0.0.1:8099", fake(t, false).routes("kubexporter"))
+	t.Fatal(http.ListenAndServe("127.0.0.1:8099", fake(t, false).routes("kubexporter")))
 }

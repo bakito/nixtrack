@@ -66,7 +66,13 @@ func derive(s *Status) {
 	}
 
 	picked := inMaster || pr != nil || run != nil
-	que := Stage{ID: "queue", Title: "Update queue", State: "unknown", Text: "Not available", URL: "https://nixpkgs-update-logs.nixos.org/~supervisor/queue.html"}
+	que := Stage{
+		ID:    "queue",
+		Title: "Update queue",
+		State: "unknown",
+		Text:  "Not available",
+		URL:   "https://nixpkgs-update-logs.nixos.org/~supervisor/queue.html",
+	}
 	if s.Queue != nil {
 		pos := 0
 		for _, e := range s.Queue.Entries {
@@ -121,15 +127,16 @@ func derive(s *Status) {
 	}
 
 	p := Stage{ID: "pr", Title: "Pull request", State: "pending", Text: "Not opened yet"}
-	if pr != nil {
+	switch {
+	case pr != nil:
 		p.URL, p.Text = pr.URL, fmt.Sprintf("#%d %s", pr.Number, pr.State)
-		switch {
-		case pr.State == "merged":
+		switch pr.State {
+		case "merged":
 			p.State = "done"
 			if pr.Merged != nil {
 				p.Detail = "Merged " + pr.Merged.Format("2 Jan 2006")
 			}
-		case pr.State == "open":
+		case "open":
 			p.State, p.Detail = "active", "Opened "+pr.Created.Format("2 Jan 2006")
 			if pr.Base != "" {
 				p.Detail += ", into " + pr.Base
@@ -140,7 +147,7 @@ func derive(s *Status) {
 			case "blocked":
 				p.Detail += ", needs review or checks"
 			}
-		case pr.State == "closed":
+		case "closed":
 			p.State = "failed"
 		default:
 			p.State, p.Text = "unknown", fmt.Sprintf("#%d", pr.Number)
@@ -152,15 +159,21 @@ func derive(s *Status) {
 				p.Detail = "Version is in master"
 			}
 		}
-	} else if inMaster {
+	case inMaster:
 		p.State, p.Text = "done", "In master"
-	} else if s.Errors["prs"] != "" {
+	case s.Errors["prs"] != "":
 		p.State, p.Text, p.Detail = "unknown", "Not available", s.Errors["prs"]
 	}
 
 	// Older stable releases normally stay behind, so only the rolling
 	// channels decide whether the cycle is finished.
-	ch := Stage{ID: "channels", Title: "Channels", State: "pending", Text: "Waiting for merge", URL: "https://status.nixos.org/"}
+	ch := Stage{
+		ID:    "channels",
+		Title: "Channels",
+		State: "pending",
+		Text:  "Waiting for merge",
+		URL:   "https://status.nixos.org/",
+	}
 	got, want := 0, 0
 	for _, c := range s.Channels {
 		if strings.HasSuffix(c.Name, "unstable") || strings.HasSuffix(c.Name, "-small") {

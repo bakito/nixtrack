@@ -1,0 +1,37 @@
+version: '3'
+
+tasks:
+  default:
+    desc: Lint, test and build
+    cmds:
+      - task: lint
+      - task: test
+      - task: build
+
+  lint:
+    desc: Format and lint with golangci-lint
+    cmds:
+      - golangci-lint fmt
+      - golangci-lint run ./...
+
+  test:
+    desc: Run the tests
+    cmds:
+      - go test ./...
+
+  build:
+    desc: Build the nixtrack binary
+    cmds:
+      - go build -o nixtrack .
+    sources:
+      - '**/*.go'
+      - index.html
+      - go.mod
+      - go.sum
+    generates:
+      - nixtrack
+
+  run:
+    desc: 'Run the app; pass flags after --, e.g. task run -- -pkg kubexporter'
+    cmds:
+      - go run . {{.CLI_ARGS}}
