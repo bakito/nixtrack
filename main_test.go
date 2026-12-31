@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -60,7 +61,8 @@ func fake(t *testing.T, ghDown bool) *App {
 			if r.URL.Query().Get("ref") == "nixos-26.05" {
 				v = "0.8.4"
 			}
-			fmt.Fprintf(w, "version = %q; owner = \"bakito\"; repo = \"kubexporter\";", v)
+			nix := fmt.Sprintf("version = %q; owner = \"bakito\"; repo = \"kubexporter\";", v)
+			fmt.Fprintf(w, `{"type":"file","encoding":"base64","content":%q}`, base64.StdEncoding.EncodeToString([]byte(nix)))
 		case strings.HasSuffix(p, "/releases/latest"):
 			fmt.Fprint(w, `{"tag_name":"v0.11.1","published_at":"2026-12-24T10:00:00Z","html_url":"https://github.com/bakito/kubexporter/releases/tag/v0.11.1"}`)
 		case p == "/search/issues":
@@ -72,8 +74,11 @@ func fake(t *testing.T, ghDown bool) *App {
 		}
 	}))
 	t.Cleanup(srv.Close)
-	a := newApp("")
-	a.logs, a.gh, a.hydra = srv.URL, srv.URL, srv.URL
+	a, err := newApp("", srv.URL+"/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.logs, a.hydra = srv.URL, srv.URL
 	return a
 }
 
@@ -149,7 +154,8 @@ func TestCmpVer(t *testing.T) {
 	for _, c := range []struct {
 		a, b string
 		w    int
-	}{{"0.10.8", "0.9.1", 1}, {"0.11.1", "0.11.1", 0}, {"1.0.0-rc1", "1.0.0", -1}, {"1.0", "1.0.1", -1}} {
+	}{{"0.10.8", "0.9.1", 1}, {"0.11.1", "0.11.1", 0}, {"1.0.0-rc1", "1.0.0", -1}, {"1.0", "1.0.1", -1},
+		{"0-unstable-2026-02-01", "0-unstable-2026-01-15", 1}, {"unstable-2026-02-01", "unstable-2026-01-15", 1}, {"unstable-2026-01-15", "1.0", -1}} {
 		if g := cmpVer(c.a, c.b); g != c.w {
 			t.Errorf("%s %s = %d", c.a, c.b, g)
 		}
@@ -164,7 +170,6 @@ func TestBadName(t *testing.T) {
 	}
 }
 
-// PREVIEW=1 go test -run Preview serves the page with the sample data above.
 func TestNoDefault(t *testing.T) {
 	w := httptest.NewRecorder()
 	fake(t, false).routes("").ServeHTTP(w, httptest.NewRequest("GET", "/api/status", nil))
@@ -173,6 +178,7 @@ func TestNoDefault(t *testing.T) {
 	}
 }
 
+// PREVIEW=1 go test -run Preview serves the page with the sample data above.
 func TestPreview(t *testing.T) {
 	if os.Getenv("PREVIEW") == "" {
 		t.Skip()

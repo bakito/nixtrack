@@ -3,7 +3,9 @@
 Shows where a nixpkgs package is in its update cycle: upstream release, update
 queue, bot run, pull request, channels.
 
-Needs Go 1.25 or later. No other dependencies.
+Needs Go 1.27 or later. Uses [go-github](https://github.com/google/go-github)
+for the GitHub API and [goquery](https://github.com/PuerkitoBio/goquery) to read
+the queue and log index pages.
 
     go run .
     # or

@@ -2,11 +2,12 @@ package main
 
 import (
 	"cmp"
-	"html"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/PuerkitoBio/goquery"
 )
 
 // The update queue and the bot logs have no API. This file parses the
@@ -38,12 +39,8 @@ type Run struct {
 }
 
 var (
-	rowRe     = regexp.MustCompile(`(?s)<tr>\s*<td>\s*(\d+)\s*</td>\s*<td>\s*([^<]*?)\s*</td>\s*<td>(.*?)</td>`)
 	updatedRe = regexp.MustCompile(`last updated:\s*([0-9-]+ [0-9:]+ UTC)`)
 	cycleRe   = regexp.MustCompile(`cycle time:\s*([0-9.]+) days`)
-	tagRe     = regexp.MustCompile(`<[^>]*>`)
-
-	indexRe = regexp.MustCompile(`href="(\d{4}-\d\d-\d\d)\.log"[^>]*>[^<]*</a>\s+(\d\d-\w{3}-\d{4} \d\d:\d\d)`)
 
 	prRe      = regexp.MustCompile(`(?m)^(?:\S+ )?https://(?:api\.github\.com/repos|github\.com)/NixOS/nixpkgs/pulls?/(\d+)\s*$`)
 	anyPRRe   = regexp.MustCompile(`NixOS/nixpkgs/(?:pull|pulls|issues)/(\d+)`)
@@ -65,14 +62,22 @@ func parseQueue(body, pkg string) Queue {
 		q.CycleDays, _ = strconv.ParseFloat(m[1], 64)
 	}
 	q.Entries = []QueueEntry{}
-	for _, m := range rowRe.FindAllStringSubmatch(body, -1) {
-		n, _ := strconv.Atoi(m[1])
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(body))
+	if err != nil {
+		return q
+	}
+	doc.Find("tr").Each(func(_ int, tr *goquery.Selection) {
+		td := tr.Find("td")
+		n, err := strconv.Atoi(strings.TrimSpace(td.Eq(0).Text()))
+		if err != nil || td.Length() < 3 {
+			return
+		}
 		q.Total = max(q.Total, n)
-		if html.UnescapeString(m[2]) != pkg {
-			continue
+		if strings.TrimSpace(td.Eq(1).Text()) != pkg {
+			return
 		}
 		e := QueueEntry{Position: n}
-		f := strings.Fields(html.UnescapeString(tagRe.ReplaceAllString(m[3], "")))
+		f := strings.Fields(td.Eq(2).Text())
 		// "0 1" is the placeholder used by packages with an updateScript.
 		if len(f) >= 2 && !(f[0] == "0" && f[1] == "1") {
 			e.Old, e.New = f[0], f[1]
@@ -81,20 +86,33 @@ func parseQueue(body, pkg string) Queue {
 			e.Source = f[2]
 		}
 		q.Entries = append(q.Entries, e)
-	}
+	})
 	return q
 }
 
-// parseIndex returns runs oldest first.
+// parseIndex reads the nginx directory listing and returns runs oldest first.
 func parseIndex(body, base string) []Run {
 	runs := []Run{}
-	for _, m := range indexRe.FindAllStringSubmatch(body, -1) {
-		t, err := time.Parse("02-Jan-2006 15:04", m[2])
-		if err != nil {
-			continue
-		}
-		runs = append(runs, Run{Date: m[1], Time: t, URL: base + m[1] + ".log", Outcome: "unknown"})
+	doc, err := goquery.NewDocumentFromReader(strings.NewReader(body))
+	if err != nil {
+		return runs
 	}
+	doc.Find(`a[href$=".log"]`).Each(func(_ int, a *goquery.Selection) {
+		date := strings.TrimSuffix(a.AttrOr("href", ""), ".log")
+		next := a.Nodes[0].NextSibling // the modification time follows the link as text
+		if _, err := time.Parse("2006-01-02", date); err != nil || next == nil {
+			return
+		}
+		f := strings.Fields(next.Data)
+		if len(f) < 2 {
+			return
+		}
+		t, err := time.Parse("02-Jan-2006 15:04", f[0]+" "+f[1])
+		if err != nil {
+			return
+		}
+		runs = append(runs, Run{Date: date, Time: t, URL: base + date + ".log", Outcome: "unknown"})
+	})
 	return runs
 }
 

@@ -19,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/google/go-github/v94/github"
 )
 
 //go:embed index.html
@@ -27,33 +29,35 @@ var indexHTML []byte
 var pkgRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_+-]*$`)
 
 type entry struct {
-	mu   sync.Mutex
-	body string
-	at   time.Time
-	err  error
+	mu  sync.Mutex
+	val any
+	at  time.Time
+	err error
 }
 
 type App struct {
-	http            *http.Client
-	token           string
-	logs, gh, hydra string
-	apiTTL          time.Duration
-	mu              sync.Mutex
-	cache           map[string]*entry
-	sem             chan struct{}
+	http        *http.Client
+	gh          *github.Client
+	hasToken    bool
+	logs, hydra string
+	apiTTL      time.Duration
+	mu          sync.Mutex
+	cache       map[string]*entry
+	sem         chan struct{}
 }
 
 var errNotFound = errors.New("not found")
 
-// get fetches u and caches the result for ttl. When a refresh fails, the last
-// good body is served; its age is not hidden, as callers show fetch errors only
-// when there is nothing to show.
-func (a *App) get(ctx context.Context, u, accept string, ttl time.Duration) (string, error) {
+// memo runs fn and caches its result under key for ttl. When a refresh fails,
+// the last good value is served; its age is not hidden, as callers show fetch
+// errors only when there is nothing to show. fn must not call memo itself.
+func memo[T any](ctx context.Context, a *App, key string, ttl time.Duration, fn func() (T, error)) (T, error) {
+	var zero T
 	a.mu.Lock()
-	e := a.cache[u]
+	e := a.cache[key]
 	if e == nil {
 		e = &entry{}
-		a.cache[u] = e
+		a.cache[key] = e
 	}
 	a.mu.Unlock()
 	e.mu.Lock()
@@ -63,28 +67,35 @@ func (a *App) get(ctx context.Context, u, accept string, ttl time.Duration) (str
 			ttl = min(ttl, time.Minute)
 		}
 		if time.Since(e.at) < ttl {
-			if e.body != "" {
-				return e.body, nil
+			if v, ok := e.val.(T); ok {
+				return v, nil
 			}
-			return "", e.err
+			return zero, e.err
 		}
 	}
 	a.sem <- struct{}{}
-	body, err := a.fetch(ctx, u, accept)
+	v, err := fn()
 	<-a.sem
 	if ctx.Err() != nil && err != nil {
-		return "", err // do not cache a cancelled request
+		return zero, err // do not cache a cancelled request
 	}
 	e.at, e.err = time.Now(), err
 	if err == nil {
-		e.body = body
-	} else if errors.Is(err, errNotFound) {
-		e.body = ""
-	} else if e.body != "" {
-		slog.Warn("serving stale response", "url", u, "err", err)
-		return e.body, nil
+		e.val = v
+		return v, nil
 	}
-	return e.body, err
+	if errors.Is(err, errNotFound) {
+		e.val = nil
+	} else if old, ok := e.val.(T); ok {
+		slog.Warn("serving stale response", "key", key, "err", err)
+		return old, nil
+	}
+	return zero, err
+}
+
+// get fetches a page of the logs site or Hydra and caches the body.
+func (a *App) get(ctx context.Context, u, accept string, ttl time.Duration) (string, error) {
+	return memo(ctx, a, u, ttl, func() (string, error) { return a.fetch(ctx, u, accept) })
 }
 
 func (a *App) fetch(ctx context.Context, u, accept string) (string, error) {
@@ -92,15 +103,9 @@ func (a *App) fetch(ctx context.Context, u, accept string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("User-Agent", "nixtrack (self-hosted nixpkgs update tracker)")
+	req.Header.Set("User-Agent", userAgent)
 	if accept != "" {
 		req.Header.Set("Accept", accept)
-	}
-	if strings.HasPrefix(u, a.gh+"/") {
-		req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-		if a.token != "" {
-			req.Header.Set("Authorization", "Bearer "+a.token)
-		}
 	}
 	res, err := a.http.Do(req)
 	if err != nil {
@@ -113,8 +118,6 @@ func (a *App) fetch(ctx context.Context, u, accept string) (string, error) {
 		return "", err
 	case res.StatusCode == 404:
 		return "", errNotFound
-	case (res.StatusCode == 403 || res.StatusCode == 429) && strings.HasPrefix(u, a.gh+"/"):
-		return "", fmt.Errorf("GitHub API refused the request (HTTP %d), usually the rate limit or a bad GITHUB_TOKEN", res.StatusCode)
 	case res.StatusCode != 200:
 		return "", fmt.Errorf("HTTP %d from %s", res.StatusCode, req.URL.Host)
 	}
@@ -122,15 +125,34 @@ func (a *App) fetch(ctx context.Context, u, accept string) (string, error) {
 }
 
 func (a *App) getJSON(ctx context.Context, u string, ttl time.Duration, v any) error {
-	accept := "application/json"
-	if strings.HasPrefix(u, a.gh+"/") {
-		accept = "application/vnd.github+json"
-	}
-	s, err := a.get(ctx, u, accept, ttl)
+	s, err := a.get(ctx, u, "application/json", ttl)
 	if err != nil {
 		return err
 	}
 	return json.Unmarshal([]byte(s), v)
+}
+
+// ghErr turns go-github errors into the messages shown on the page.
+func ghErr(err error) error {
+	var rl *github.RateLimitError
+	var ab *github.AbuseRateLimitError
+	var er *github.ErrorResponse
+	code := 0
+	switch {
+	case err == nil:
+		return nil
+	case errors.As(err, &rl), errors.As(err, &ab):
+		code = http.StatusForbidden
+	case errors.As(err, &er) && er.Response != nil:
+		code = er.Response.StatusCode
+	}
+	switch code {
+	case http.StatusNotFound:
+		return errNotFound
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests:
+		return fmt.Errorf("GitHub API refused the request (HTTP %d), usually the rate limit or a bad GITHUB_TOKEN", code)
+	}
+	return err
 }
 
 type Release struct {
@@ -196,11 +218,13 @@ var stableRe = regexp.MustCompile(`^refs/heads/nixos-(\d\d\.\d\d)$`)
 // list does not need an edit every six months.
 func (a *App) branches(ctx context.Context) ([]string, error) {
 	out := []string{"master", "nixos-unstable-small", "nixpkgs-unstable", "nixos-unstable"}
-	var refs []struct{ Ref string }
-	err := a.getJSON(ctx, a.gh+"/repos/NixOS/nixpkgs/git/matching-refs/heads/nixos-", 24*time.Hour, &refs)
+	refs, err := memo(ctx, a, "gh:refs", 24*time.Hour, func() ([]*github.Reference, error) {
+		r, _, err := a.gh.Git.ListMatchingRefs(ctx, "NixOS", "nixpkgs", "heads/nixos-")
+		return r, ghErr(err)
+	})
 	var st []string
 	for _, r := range refs {
-		if m := stableRe.FindStringSubmatch(r.Ref); m != nil {
+		if m := stableRe.FindStringSubmatch(r.GetRef()); m != nil {
 			st = append(st, m[1])
 		}
 	}
@@ -259,8 +283,17 @@ func (a *App) status(ctx context.Context, pkg string) *Status {
 		for i, b := range br {
 			cw.Go(func() {
 				c := Channel{Name: b}
-				u := fmt.Sprintf("%s/repos/NixOS/nixpkgs/contents/pkgs/by-name/%s/%s/package.nix?ref=%s", a.gh, strings.ToLower(pkg[:min(2, len(pkg))]), pkg, b)
-				body, err := a.get(ctx, u, "application/vnd.github.raw+json", a.apiTTL)
+				path := fmt.Sprintf("pkgs/by-name/%s/%s/package.nix", strings.ToLower(pkg[:min(2, len(pkg))]), pkg)
+				body, err := memo(ctx, a, "gh:file:"+b+":"+path, a.apiTTL, func() (string, error) {
+					f, _, _, err := a.gh.Repositories.GetContents(ctx, "NixOS", "nixpkgs", path, &github.RepositoryContentGetOptions{Ref: b})
+					if err != nil {
+						return "", ghErr(err)
+					}
+					if f == nil {
+						return "", errNotFound
+					}
+					return f.GetContent()
+				})
 				if errors.Is(err, errNotFound) {
 					c.Error = "not in pkgs/by-name on this branch"
 				} else if err != nil {
@@ -285,14 +318,12 @@ func (a *App) status(ctx context.Context, pkg string) *Status {
 		if owner == "" || repo == "" {
 			return
 		}
-		var r struct {
-			Tag       string    `json:"tag_name"`
-			Published time.Time `json:"published_at"`
-			URL       string    `json:"html_url"`
-		}
-		err = a.getJSON(ctx, fmt.Sprintf("%s/repos/%s/%s/releases/latest", a.gh, url.PathEscape(owner), url.PathEscape(repo)), a.apiTTL, &r)
+		r, err := memo(ctx, a, "gh:release:"+owner+"/"+repo, a.apiTTL, func() (*github.RepositoryRelease, error) {
+			r, _, err := a.gh.Repositories.GetLatestRelease(ctx, owner, repo)
+			return r, ghErr(err)
+		})
 		if err == nil {
-			s.Release = &Release{strings.TrimPrefix(r.Tag, "v"), r.Published, r.URL}
+			s.Release = &Release{strings.TrimPrefix(r.GetTagName(), "v"), r.GetPublishedAt().Time, r.GetHTMLURL()}
 		}
 		fail("release", err)
 	})
@@ -336,39 +367,30 @@ func (a *App) runs(ctx context.Context, pkg string) ([]Run, error) {
 
 func (a *App) prs(ctx context.Context, pkg string) ([]PR, error) {
 	out := []PR{}
-	var r struct {
-		Items []struct {
-			Number  int
-			Title   string
-			State   string
-			URL     string    `json:"html_url"`
-			Created time.Time `json:"created_at"`
-			User    struct{ Login string }
-			PR      struct {
-				Merged *time.Time `json:"merged_at"`
-			} `json:"pull_request"`
-		}
-	}
-	q := url.Values{"q": {"repo:NixOS/nixpkgs is:pr in:title " + pkg}, "sort": {"created"}, "order": {"desc"}, "per_page": {"30"}}
-	if err := a.getJSON(ctx, a.gh+"/search/issues?"+q.Encode(), a.apiTTL, &r); err != nil {
+	res, err := memo(ctx, a, "gh:search:"+pkg, a.apiTTL, func() (*github.IssuesSearchResult, error) {
+		r, _, err := a.gh.Search.Issues(ctx, "repo:NixOS/nixpkgs is:pr in:title "+pkg,
+			&github.SearchOptions{Sort: "created", Order: "desc", ListOptions: github.ListOptions{PerPage: 30}})
+		return r, ghErr(err)
+	})
+	if err != nil {
 		return out, err
 	}
 	title := regexp.MustCompile(`(^|[\s,])` + regexp.QuoteMeta(pkg) + `:`)
-	for _, i := range r.Items {
-		if !title.MatchString(i.Title) {
+	for _, i := range res.Issues {
+		if !title.MatchString(i.GetTitle()) {
 			continue
 		}
-		p := PR{Number: i.Number, Title: i.Title, State: i.State, Author: i.User.Login, Created: i.Created, Merged: i.PR.Merged, URL: i.URL}
-		if p.Merged != nil {
-			p.State = "merged"
+		p := PR{Number: i.GetNumber(), Title: i.GetTitle(), State: i.GetState(), Author: i.GetUser().GetLogin(), Created: i.GetCreatedAt().Time, URL: i.GetHTMLURL()}
+		if l := i.GetPullRequestLinks(); l != nil && l.MergedAt != nil {
+			p.Merged, p.State = &l.MergedAt.Time, "merged"
 		}
 		if p.State == "open" { // details only matter while it is open
-			var d struct {
-				Base  struct{ Ref string }
-				State string `json:"mergeable_state"`
-			}
-			if a.getJSON(ctx, fmt.Sprintf("%s/repos/NixOS/nixpkgs/pulls/%d", a.gh, p.Number), a.apiTTL, &d) == nil {
-				p.Base, p.Mergeable = d.Base.Ref, d.State
+			d, err := memo(ctx, a, fmt.Sprintf("gh:pr:%d", p.Number), a.apiTTL, func() (*github.PullRequest, error) {
+				d, _, err := a.gh.PullRequests.Get(ctx, "NixOS", "nixpkgs", p.Number)
+				return d, ghErr(err)
+			})
+			if err == nil {
+				p.Base, p.Mergeable = d.GetBase().GetRef(), d.GetMergeableState()
 			}
 		}
 		out = append(out, p)
@@ -406,23 +428,42 @@ func main() {
 		slog.Error("invalid package name", "pkg", *pkg)
 		os.Exit(1)
 	}
-	a := newApp(os.Getenv("GITHUB_TOKEN"))
-	slog.Info("nixtrack listening", "url", "http://"+*addr, "defaultPackage", *pkg, "githubToken", a.token != "")
+	a, err := newApp(os.Getenv("GITHUB_TOKEN"), "")
+	if err != nil {
+		slog.Error("cannot create GitHub client", "err", err)
+		os.Exit(1)
+	}
+	slog.Info("nixtrack listening", "url", "http://"+*addr, "defaultPackage", *pkg, "githubToken", a.hasToken)
 	srv := &http.Server{Addr: *addr, Handler: a.routes(*pkg), ReadHeaderTimeout: 10 * time.Second}
 	slog.Error("server stopped", "err", srv.ListenAndServe())
 	os.Exit(1)
 }
 
-func newApp(token string) *App {
+const userAgent = "nixtrack (self-hosted nixpkgs update tracker)"
+
+// newApp takes the GitHub API base URL; empty means api.github.com.
+func newApp(token, ghBase string) (*App, error) {
 	ttl := 15 * time.Minute // about 32 calls an hour; the limit without a token is 60
 	if token != "" {
 		ttl = 3 * time.Minute
 	}
-	return &App{
-		http: &http.Client{Timeout: 45 * time.Second}, token: token, apiTTL: ttl,
-		logs: "https://nixpkgs-update-logs.nixos.org", gh: "https://api.github.com", hydra: "https://hydra.nixos.org",
-		cache: map[string]*entry{}, sem: make(chan struct{}, 8),
+	hc := &http.Client{Timeout: 45 * time.Second}
+	opts := []github.ClientOptionsFunc{github.WithTimeout(hc.Timeout), github.WithUserAgent(userAgent)}
+	if token != "" {
+		opts = append(opts, github.WithAuthToken(token))
 	}
+	if ghBase != "" {
+		opts = append(opts, github.WithURLs(&ghBase, nil))
+	}
+	gh, err := github.NewClient(opts...)
+	if err != nil {
+		return nil, err
+	}
+	return &App{
+		http: hc, gh: gh, hasToken: token != "", apiTTL: ttl,
+		logs: "https://nixpkgs-update-logs.nixos.org", hydra: "https://hydra.nixos.org",
+		cache: map[string]*entry{}, sem: make(chan struct{}, 8),
+	}, nil
 }
 
 func (a *App) routes(def string) http.Handler {
