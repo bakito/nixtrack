@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"embed"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -21,12 +22,15 @@ import (
 
 	"github.com/google/go-github/v94/github"
 	"golang.org/x/oauth2/endpoints"
-
-	_ "embed"
 )
 
 //go:embed index.html
 var indexHTML []byte
+
+// Icon and wordmark for the page, made from img/ for the dark header.
+//
+//go:embed static
+var staticFS embed.FS
 
 var pkgRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_+-]*$`)
 
@@ -536,6 +540,15 @@ func (a *App) routes(def string) http.Handler {
 		if _, err := w.Write(indexHTML); err != nil {
 			slog.Warn("writing page", "err", err)
 		}
+	})
+	files := http.FileServerFS(staticFS)
+	mux.HandleFunc("GET /static/{file}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		files.ServeHTTP(w, r)
+	})
+	mux.HandleFunc("GET /favicon.ico", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		http.ServeFileFS(w, r, staticFS, "static/favicon.ico")
 	})
 	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) {
 		pkg := r.URL.Query().Get("pkg")

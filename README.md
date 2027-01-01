@@ -1,3 +1,5 @@
+<p align="center"><img src="img/logo.png" alt="nixtrack" width="320"></p>
+
 # nixtrack
 
 Shows where a nixpkgs package is in its update cycle: upstream release, update

@@ -210,6 +210,16 @@ func TestBadName(t *testing.T) {
 	}
 }
 
+func TestStatic(t *testing.T) {
+	for _, f := range []string{"/static/wordmark.png", "/static/icon.png", "/favicon.ico"} {
+		w := httptest.NewRecorder()
+		fake(t, false).routes("").ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, f, nil))
+		if w.Code != http.StatusOK || !strings.HasPrefix(w.Header().Get("Content-Type"), "image/") {
+			t.Errorf("%s: %d %s", f, w.Code, w.Header().Get("Content-Type"))
+		}
+	}
+}
+
 func TestNoDefault(t *testing.T) {
 	w := httptest.NewRecorder()
 	fake(t, false).routes("").ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/status", nil))
