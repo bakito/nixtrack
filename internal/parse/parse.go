@@ -1,4 +1,7 @@
-package main
+// Package parse reads what has no API: the generated table of the update
+// queue, the nginx directory index of the bot logs, the plain-text logs and
+// the package.nix of a package. It also compares versions.
+package parse
 
 import (
 	"cmp"
@@ -9,9 +12,6 @@ import (
 
 	"github.com/PuerkitoBio/goquery"
 )
-
-// The update queue and the bot logs have no API. This file parses the
-// generated queue table, the nginx directory index and the plain-text logs.
 
 type QueueEntry struct {
 	Position int    `json:"position"`
@@ -83,7 +83,7 @@ func queueRows(body string, row func(n int, pkg string, payload []string)) {
 	})
 }
 
-func parseQueue(body, pkg string) Queue {
+func QueuePage(body, pkg string) Queue {
 	q := Queue{Entries: []QueueEntry{}}
 	q.Updated, q.CycleDays = queueHead(body)
 	queueRows(body, func(n int, name string, f []string) {
@@ -104,9 +104,9 @@ func parseQueue(body, pkg string) Queue {
 	return q
 }
 
-// queueTime parses the "last updated" value of the queue page. The zero time
+// QueueTime parses the "last updated" value of the queue page. The zero time
 // means it could not be read.
-func queueTime(updated string) time.Time {
+func QueueTime(updated string) time.Time {
 	t, err := time.Parse("2006-01-02 15:04:05 MST", updated)
 	if err != nil {
 		return time.Time{}
@@ -114,20 +114,20 @@ func queueTime(updated string) time.Time {
 	return t.UTC()
 }
 
-// parseQueuePositions reads the position of every package in one pass, for the
+// QueuePositions reads the position of every package in one pass, for the
 // history. A package with several rows gets the last one, as on the page.
-func parseQueuePositions(body string) (updated time.Time, total int, pos map[string]int) {
+func QueuePositions(body string) (updated time.Time, total int, pos map[string]int) {
 	u, _ := queueHead(body)
 	pos = map[string]int{}
 	queueRows(body, func(n int, name string, _ []string) {
 		total = max(total, n)
 		pos[name] = n
 	})
-	return queueTime(u), total, pos
+	return QueueTime(u), total, pos
 }
 
-// parseIndex reads the nginx directory listing and returns runs oldest first.
-func parseIndex(body, base string) []Run {
+// Index reads the nginx directory listing and returns runs oldest first.
+func Index(body, base string) []Run {
 	runs := []Run{}
 	doc, err := goquery.NewDocumentFromReader(strings.NewReader(body))
 	if err != nil {
@@ -154,10 +154,10 @@ func parseIndex(body, base string) []Run {
 
 func atoi(s string) int { n, _ := strconv.Atoi(s); return n }
 
-// parseLog classifies one bot log, using the messages in nixpkgs-update's Update.hs.
+// Log classifies one bot log, using the messages in nixpkgs-update's Update.hs.
 // A log that fits no message is "failed"; the caller knows whether it is
 // still being written.
-func parseLog(r *Run, body string) {
+func Log(r *Run, body string) {
 	if o, n := diffOldRe.FindStringSubmatch(body), diffNewRe.FindStringSubmatch(body); o != nil && n != nil {
 		r.Old, r.New = o[1], n[1]
 	} else if m := arrowRe.FindStringSubmatch(body); m != nil {
@@ -202,6 +202,14 @@ func clip(s string) string {
 	return string(r)
 }
 
+// Version reads the literal version of a package.nix. It is empty when there
+// is none.
+func Version(nix string) string { return first(pkgVerRe, nix) }
+
+// Source reads the GitHub owner and repository of a package.nix. Either is
+// empty when it is not there as a literal.
+func Source(nix string) (owner, repo string) { return first(ownerRe, nix), first(repoRe, nix) }
+
 func first(re *regexp.Regexp, s string) string {
 	if m := re.FindStringSubmatch(s); m != nil {
 		return m[1]
@@ -209,9 +217,9 @@ func first(re *regexp.Regexp, s string) string {
 	return ""
 }
 
-// cmpVer compares versions numerically, so 0.10.8 is newer than 0.9.1.
+// CmpVer compares versions numerically, so 0.10.8 is newer than 0.9.1.
 // A letter suffix (1.0.0-rc1) sorts before the plain release.
-func cmpVer(a, b string) int {
+func CmpVer(a, b string) int {
 	x, y := numRe.FindAllString(a, -1), numRe.FindAllString(b, -1)
 	for i := range max(len(x), len(y)) {
 		p, q := "0", "0"

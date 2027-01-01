@@ -1,7 +1,6 @@
-package main
+package login_test
 
 import (
-	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,14 +13,40 @@ import (
 	"testing"
 
 	"golang.org/x/oauth2"
+
+	"nixtrack/internal/login"
+	"nixtrack/internal/testsite"
+	"nixtrack/internal/track"
+	"nixtrack/internal/web"
 )
+
+// fakeApp is nixtrack on the sample data of testsite, without a login yet.
+type fakeApp struct {
+	up     *httptest.Server // stands in for the sites nixtrack reads
+	t      *track.Tracker
+	admins *login.Admins
+	web    *web.Server
+}
+
+// newFake lets a test answer a request to the sites itself: pre returns true
+// when it did.
+func newFake(t *testing.T, pre func(http.ResponseWriter, *http.Request) bool) *fakeApp {
+	t.Helper()
+	up := testsite.New(t, false, pre)
+	tr, err := track.New(track.Config{GitHubURL: up.URL + "/", LogsURL: up.URL, HydraURL: up.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	admins := &login.Admins{}
+	return &fakeApp{up: up, t: tr, admins: admins, web: web.New(tr, admins)}
+}
 
 // hubSite serves the app with GitHub login against a fake GitHub. auths
 // collects the Authorization headers of the API calls; revoked makes the
 // fake answer 401 to the user's token.
 type hubSite struct {
 	app     *httptest.Server
-	nix     *App
+	nix     *fakeApp
 	c       *http.Client
 	revoked atomic.Bool
 	mu      sync.Mutex
@@ -31,7 +56,7 @@ type hubSite struct {
 func newHubSite(t *testing.T, required ...bool) *hubSite {
 	t.Helper()
 	h := &hubSite{auths: map[string]int{}}
-	a := fakeWith(t, false, func(w http.ResponseWriter, r *http.Request) bool {
+	a := newFake(t, func(w http.ResponseWriter, r *http.Request) bool {
 		p, auth := r.URL.Path, r.Header.Get("Authorization")
 		switch {
 		case p == "/login/oauth/access_token":
@@ -59,13 +84,15 @@ func newHubSite(t *testing.T, required ...bool) *hubSite {
 	h.app = httptest.NewUnstartedServer(nil)
 	h.app.Start()
 	t.Cleanup(h.app.Close)
-	gl, err := newGHLogin(a, &ghConfig{ClientID: "id", ClientSecret: "s3cret", RedirectURL: h.app.URL + ghCallback},
-		oauth2.Endpoint{AuthURL: a.logs + "/login/oauth/authorize", TokenURL: a.logs + "/login/oauth/access_token"})
+	gl, err := login.NewGitHub(
+		&login.GitHubConfig{ClientID: "id", ClientSecret: "s3cret", RedirectURL: h.app.URL + login.GitHubCallback},
+		oauth2.Endpoint{AuthURL: a.up.URL + "/login/oauth/authorize", TokenURL: a.up.URL + "/login/oauth/access_token"},
+		a.t.HTTP, a.t.GitHubOptions, a.admins)
 	if err != nil {
 		t.Fatal(err)
 	}
-	gl.required = len(required) > 0 && required[0]
-	h.app.Config.Handler = gl.wrap(a.routes(""))
+	gl.Required = len(required) > 0 && required[0]
+	h.app.Config.Handler = gl.Wrap(a.web.Routes(""))
 	jar, _ := cookiejar.New(nil)
 	h.c = &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
@@ -103,7 +130,7 @@ func (h *hubSite) login(t *testing.T) string {
 	if q.Get("code_challenge_method") != "S256" || q.Get("state") == "" || q.Get("scope") != "" {
 		t.Fatalf("authorize request: %v", q)
 	}
-	cb := ghCallback + "?code=good&state=" + q.Get("state")
+	cb := login.GitHubCallback + "?code=good&state=" + q.Get("state")
 	if code, loc := h.get(t, cb); code != http.StatusFound || loc != "/?pkg=kubexporter" {
 		t.Fatalf("callback: %d %q", code, loc)
 	}
@@ -149,7 +176,7 @@ func TestGitHubLoginRejected(t *testing.T) {
 		"wrong state": {"code=good&state=other", http.StatusBadRequest},
 		"wrong code":  {"code=bad&state=" + state, http.StatusForbidden},
 	} {
-		if code, _ := h.get(t, ghCallback+"?"+c.query); code != c.want {
+		if code, _ := h.get(t, login.GitHubCallback+"?"+c.query); code != c.want {
 			t.Errorf("%s: got %d, want %d", name, code, c.want)
 		}
 		if _, body := h.get(t, "/api/user"); body != `{"login":"","github":true}` {
@@ -211,7 +238,7 @@ func TestGitHubCookieForged(t *testing.T) {
 	h := newHubSite(t)
 	u, _ := url.Parse(h.app.URL)
 	for _, v := range []string{"", "AAAA", strings.Repeat("A", 80)} {
-		h.c.Jar.SetCookies(u, []*http.Cookie{{Name: ghCookie, Value: v, Path: "/"}})
+		h.c.Jar.SetCookies(u, []*http.Cookie{{Name: login.GitHubCookie, Value: v, Path: "/"}})
 		if _, body := h.get(t, "/api/user"); body != `{"login":"","github":true}` {
 			t.Fatalf("forged cookie %q: %q", v, body)
 		}
@@ -229,7 +256,7 @@ func TestGitHubAdmin(t *testing.T) {
 	if code, _ := h.get(t, "/api/redis"); code != http.StatusNotFound {
 		t.Fatalf("statistics for someone who is not an admin: %d", code)
 	}
-	h.nix.admins = map[string]bool{"alice": true}
+	h.nix.admins.Names = map[string]bool{"alice": true}
 	if _, body := h.get(t, "/api/user"); body != `{"login":"alice","github":true,"admin":true}` {
 		t.Fatalf("admin: %q", body)
 	}
@@ -245,11 +272,11 @@ func TestGitHubAdmin(t *testing.T) {
 // With both logins, an admin of the OIDC login is one without a GitHub login.
 func TestGitHubWithOIDCAdmin(t *testing.T) {
 	h := newHubSite(t)
-	h.nix.admins = map[string]bool{"alice@example.org": true}
+	h.nix.admins.Names = map[string]bool{"alice@example.org": true}
 	inner := h.app.Config.Handler
 	h.app.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		s := &session{Sub: "1", Email: "Alice@example.org"}
-		inner.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), oidcKey{}, s)))
+		s := &login.Session{Sub: "1", Email: "Alice@example.org"}
+		inner.ServeHTTP(w, r.WithContext(login.WithSession(r.Context(), s)))
 	})
 	if _, body := h.get(t, "/api/user"); body != `{"login":"","github":true,"admin":true}` {
 		t.Fatalf("user: %q", body)

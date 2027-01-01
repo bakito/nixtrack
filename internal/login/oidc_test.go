@@ -1,4 +1,4 @@
-package main
+package login_test
 
 import (
 	"crypto/rand"
@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
+
+	"nixtrack/internal/login"
 )
 
 // idp is a minimal OIDC provider: discovery, keys and a token endpoint that
@@ -80,22 +82,22 @@ func newIDP(t *testing.T) *idp {
 // that keeps cookies and does not follow redirects.
 func site(t *testing.T, p *idp) (*httptest.Server, *http.Client) {
 	t.Helper()
-	return siteOf(t, p, fake(t, false))
+	return siteOf(t, p, newFake(t, nil))
 }
 
 // siteOf is site for an app the test has set up itself.
-func siteOf(t *testing.T, p *idp, a *App) (*httptest.Server, *http.Client) {
+func siteOf(t *testing.T, p *idp, a *fakeApp) (*httptest.Server, *http.Client) {
 	t.Helper()
 	app := httptest.NewUnstartedServer(nil)
 	app.Start()
 	t.Cleanup(app.Close)
-	au, err := newAuth(t.Context(), &oidcConfig{
-		Issuer: p.srv.URL, ClientID: "nixtrack", ClientSecret: "s3cret", RedirectURL: app.URL + callbackPath,
+	au, err := login.NewOIDC(t.Context(), &login.OIDCConfig{
+		Issuer: p.srv.URL, ClientID: "nixtrack", ClientSecret: "s3cret", RedirectURL: app.URL + login.OIDCCallback,
 	}, http.DefaultClient)
 	if err != nil {
 		t.Fatal(err)
 	}
-	app.Config.Handler = au.wrap(a.routes(""))
+	app.Config.Handler = au.Wrap(a.web.Routes(""))
 	jar, _ := cookiejar.New(nil)
 	return app, &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
@@ -143,7 +145,7 @@ func TestLogin(t *testing.T) {
 		t.Fatalf("API without session: %d", code)
 	}
 	q := start(t, p, app, c)
-	code, loc := visit(t, c, app.URL+callbackPath+"?code=good&state="+q.Get("state"))
+	code, loc := visit(t, c, app.URL+login.OIDCCallback+"?code=good&state="+q.Get("state"))
 	if code != http.StatusFound || loc != "/?pkg=kubexporter" {
 		t.Fatalf("callback: %d %q", code, loc)
 	}
@@ -151,7 +153,7 @@ func TestLogin(t *testing.T) {
 		t.Fatalf("API with session: %d", code)
 	}
 	// The flow cookie is spent: the same callback must not work twice.
-	if code, _ := visit(t, c, app.URL+callbackPath+"?code=good&state="+q.Get("state")); code != http.StatusBadRequest {
+	if code, _ := visit(t, c, app.URL+login.OIDCCallback+"?code=good&state="+q.Get("state")); code != http.StatusBadRequest {
 		t.Fatalf("replayed callback: %d", code)
 	}
 	if code, _ := visit(t, c, app.URL+"/auth/logout"); code != http.StatusOK {
@@ -180,7 +182,7 @@ func TestLoginRejected(t *testing.T) {
 			if c.nonce != "" {
 				p.nonce = c.nonce
 			}
-			if code, _ := visit(t, cl, app.URL+callbackPath+"?"+c.query(q.Get("state"))); code != c.want {
+			if code, _ := visit(t, cl, app.URL+login.OIDCCallback+"?"+c.query(q.Get("state"))); code != c.want {
 				t.Fatalf("callback: got %d, want %d", code, c.want)
 			}
 			if code, _ := visit(t, cl, app.URL+"/api/status"); code != http.StatusUnauthorized {
@@ -196,24 +198,9 @@ func TestForgedCookie(t *testing.T) {
 	v := base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"alice","exp":99999999999}`))
 	u, _ := url.Parse(app.URL)
 	for _, val := range []string{v, v + ".", v + "." + base64.RawURLEncoding.EncodeToString(make([]byte, 32))} {
-		c.Jar.SetCookies(u, []*http.Cookie{{Name: sessionCookie, Value: val, Path: "/"}})
+		c.Jar.SetCookies(u, []*http.Cookie{{Name: login.SessionCookie, Value: val, Path: "/"}})
 		if code, _ := visit(t, c, app.URL+"/api/status"); code != http.StatusUnauthorized {
 			t.Fatalf("forged cookie %q: %d", val, code)
-		}
-	}
-}
-
-func TestLocalPath(t *testing.T) {
-	for in, want := range map[string]string{
-		"/?pkg=a":           "/?pkg=a",
-		"":                  "/",
-		"//evil.example":    "/",
-		`/\evil.example`:    "/",
-		"https://evil.test": "/",
-		"/auth/login":       "/",
-	} {
-		if got := localPath(in); got != want {
-			t.Errorf("localPath(%q) = %q, want %q", in, got, want)
 		}
 	}
 }
@@ -238,14 +225,15 @@ func TestOIDCAdmin(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			p := newIDP(t)
 			p.claims = c.claims
-			a := fake(t, false)
-			a.admins = map[string]bool{}
+			a := newFake(t, nil)
+			a.admins.Names = map[string]bool{}
 			if c.admin != "" {
-				a.admins[c.admin] = true
+				a.admins.Names[c.admin] = true
 			}
 			app, cl := siteOf(t, p, a)
 			q := start(t, p, app, cl)
-			if code, _ := visit(t, cl, app.URL+callbackPath+"?code=good&state="+q.Get("state")); code != http.StatusFound {
+			code, _ := visit(t, cl, app.URL+login.OIDCCallback+"?code=good&state="+q.Get("state"))
+			if code != http.StatusFound {
 				t.Fatalf("callback: %d", code)
 			}
 			body := func(path string) (int, string) {

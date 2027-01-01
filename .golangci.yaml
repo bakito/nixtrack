@@ -179,8 +179,11 @@ formatters:
         - standard
         - default
         - prefix(github.com/bakito)
+        - prefix(nixtrack)
         - blank
         - dot
+    gofumpt:
+      module-path: nixtrack
     golines:
       max-len: 128
       tab-len: 4

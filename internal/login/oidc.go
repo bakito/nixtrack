@@ -1,4 +1,7 @@
-package main
+// Package login holds the two logins of nixtrack, the OIDC login that guards
+// the whole site and the login with GitHub, and what they say about a
+// request: who is logged in and who is an admin.
+package login
 
 import (
 	"context"
@@ -22,22 +25,22 @@ import (
 )
 
 const (
-	sessionCookie = "nixtrack_session"
+	SessionCookie = "nixtrack_session"
 	flowCookie    = "nixtrack_login"
 	sessionTTL    = 12 * time.Hour
 	flowTTL       = 10 * time.Minute
-	callbackPath  = "/auth/callback"
+	OIDCCallback  = "/auth/callback"
 )
 
-// oidcConfig is the login configuration; see oidcFromEnv for the variables.
-type oidcConfig struct {
+// OIDCConfig is the login configuration; see OIDCFromEnv for the variables.
+type OIDCConfig struct {
 	Issuer, ClientID, ClientSecret, RedirectURL string
 	Scopes                                      []string
 }
 
-// oidcFromEnv returns nil when OIDC_ISSUER is not set: login stays off.
-func oidcFromEnv() (*oidcConfig, error) {
-	c := &oidcConfig{
+// OIDCFromEnv returns nil when OIDC_ISSUER is not set: login stays off.
+func OIDCFromEnv() (*OIDCConfig, error) {
+	c := &OIDCConfig{
 		Issuer:       os.Getenv("OIDC_ISSUER"),
 		ClientID:     os.Getenv("OIDC_CLIENT_ID"),
 		ClientSecret: os.Getenv("OIDC_CLIENT_SECRET"),
@@ -56,9 +59,9 @@ func oidcFromEnv() (*oidcConfig, error) {
 	return c, nil
 }
 
-// auth guards a handler with an OIDC login (authorization code flow with
+// OIDC guards a handler with an OIDC login (authorization code flow with
 // PKCE). Sessions live in a signed cookie, so there is no server-side state.
-type auth struct {
+type OIDC struct {
 	oauth    oauth2.Config
 	verifier *oidc.IDTokenVerifier
 	http     *http.Client
@@ -66,16 +69,16 @@ type auth struct {
 	secure   bool
 }
 
-// session is what the cookie keeps of a login. Name and Email are there for
+// Session is what the cookie keeps of a login. Name and Email are there for
 // NIXTRACK_ADMINS, and only when the provider sent them.
-type session struct {
+type Session struct {
 	Sub   string `json:"sub"`
 	Name  string `json:"name,omitempty"`  // preferred_username
 	Email string `json:"email,omitempty"` // only a verified one
 	Exp   int64  `json:"exp"`
 }
 
-// oidcKey is the context key of the session of a request.
+// oidcKey is the context key of the Session of a request.
 type oidcKey struct{}
 
 type flow struct {
@@ -86,10 +89,10 @@ type flow struct {
 	Exp      int64  `json:"exp"`
 }
 
-func newAuth(ctx context.Context, c *oidcConfig, hc *http.Client) (*auth, error) {
+func NewOIDC(ctx context.Context, c *OIDCConfig, hc *http.Client) (*OIDC, error) {
 	u, err := url.Parse(c.RedirectURL)
-	if err != nil || u.Host == "" || u.Path != callbackPath || (u.Scheme != "https" && u.Scheme != "http") {
-		return nil, fmt.Errorf("OIDC_REDIRECT_URL must look like https://HOST%s, got %q", callbackPath, c.RedirectURL)
+	if err != nil || u.Host == "" || u.Path != OIDCCallback || (u.Scheme != "https" && u.Scheme != "http") {
+		return nil, fmt.Errorf("OIDC_REDIRECT_URL must look like https://HOST%s, got %q", OIDCCallback, c.RedirectURL)
 	}
 	p, err := oidc.NewProvider(oidc.ClientContext(ctx, hc), c.Issuer)
 	if err != nil {
@@ -101,7 +104,7 @@ func newAuth(ctx context.Context, c *oidcConfig, hc *http.Client) (*auth, error)
 			scopes = append(scopes, s)
 		}
 	}
-	a := &auth{
+	a := &OIDC{
 		oauth: oauth2.Config{
 			ClientID: c.ClientID, ClientSecret: c.ClientSecret, RedirectURL: c.RedirectURL,
 			Endpoint: p.Endpoint(), Scopes: scopes,
@@ -130,11 +133,11 @@ func sign(key []byte, msg string) []byte {
 }
 
 // mac includes the cookie name, which keeps one cookie from passing as the other.
-func (a *auth) mac(name, payload string) []byte {
+func (a *OIDC) mac(name, payload string) []byte {
 	return sign(a.key, name+"|"+payload)
 }
 
-func (a *auth) setCookie(w http.ResponseWriter, name string, v any, ttl time.Duration) {
+func (a *OIDC) setCookie(w http.ResponseWriter, name string, v any, ttl time.Duration) {
 	c := &http.Cookie{Name: name, Path: "/", HttpOnly: true, Secure: a.secure, SameSite: http.SameSiteLaxMode, MaxAge: -1}
 	if v != nil {
 		b, err := json.Marshal(v)
@@ -149,7 +152,7 @@ func (a *auth) setCookie(w http.ResponseWriter, name string, v any, ttl time.Dur
 }
 
 // readCookie fills v from a cookie with a valid signature. Callers check Exp.
-func (a *auth) readCookie(r *http.Request, name string, v any) bool {
+func (a *OIDC) readCookie(r *http.Request, name string, v any) bool {
 	c, err := r.Cookie(name)
 	if err != nil {
 		return false
@@ -176,19 +179,19 @@ func localPath(p string) string {
 	return p
 }
 
-func (a *auth) wrap(next http.Handler) http.Handler {
+func (a *OIDC) Wrap(next http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /auth/login", a.login)
-	mux.HandleFunc("GET "+callbackPath, a.callback)
+	mux.HandleFunc("GET "+OIDCCallback, a.callback)
 	mux.HandleFunc("GET /auth/logout", func(w http.ResponseWriter, _ *http.Request) {
-		a.setCookie(w, sessionCookie, nil, 0)
+		a.setCookie(w, SessionCookie, nil, 0)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		fmt.Fprint(w, `<!doctype html><meta name="viewport" content="width=device-width">`+
 			`<title>Logged out</title><p>Logged out of nixtrack. <a href="/">Log in again</a>`)
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		var s session
-		if a.readCookie(r, sessionCookie, &s) && time.Now().Unix() < s.Exp {
+		var s Session
+		if a.readCookie(r, SessionCookie, &s) && time.Now().Unix() < s.Exp {
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), oidcKey{}, &s)))
 			return
 		}
@@ -202,7 +205,7 @@ func (a *auth) wrap(next http.Handler) http.Handler {
 	return mux
 }
 
-func (a *auth) login(w http.ResponseWriter, r *http.Request) {
+func (a *OIDC) login(w http.ResponseWriter, r *http.Request) {
 	f := flow{
 		State:    oauth2.GenerateVerifier(), // 32 random bytes, base64url
 		Nonce:    oauth2.GenerateVerifier(),
@@ -216,7 +219,7 @@ func (a *auth) login(w http.ResponseWriter, r *http.Request) {
 		http.StatusFound)
 }
 
-func (a *auth) callback(w http.ResponseWriter, r *http.Request) {
+func (a *OIDC) callback(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	q := r.URL.Query()
 	var f flow
@@ -239,13 +242,13 @@ func (a *auth) callback(w http.ResponseWriter, r *http.Request) {
 	}
 	slog.Info("login", "sub", s.Sub)
 	s.Exp = time.Now().Add(sessionTTL).Unix()
-	a.setCookie(w, sessionCookie, s, sessionTTL)
+	a.setCookie(w, SessionCookie, s, sessionTTL)
 	http.Redirect(w, r, localPath(f.Return), http.StatusFound)
 }
 
 // exchange trades the code for an ID token, verifies it and returns who it
 // names, without an expiry.
-func (a *auth) exchange(ctx context.Context, code string, f *flow) (*session, error) {
+func (a *OIDC) exchange(ctx context.Context, code string, f *flow) (*Session, error) {
 	tok, err := a.oauth.Exchange(oidc.ClientContext(ctx, a.http), code, oauth2.VerifierOption(f.Verifier))
 	if err != nil {
 		return nil, err
@@ -269,7 +272,7 @@ func (a *auth) exchange(ctx context.Context, code string, f *flow) (*session, er
 	if err := id.Claims(&c); err != nil {
 		return nil, err
 	}
-	s := &session{Sub: id.Subject, Name: c.Name}
+	s := &Session{Sub: id.Subject, Name: c.Name}
 	// An address nobody checked could be anyone's: it must not make an admin.
 	if v, ok := c.Verified.(bool); (ok && v) || c.Verified == "true" {
 		s.Email = c.Email
