@@ -16,6 +16,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -32,12 +33,20 @@ var indexHTML []byte
 //go:embed static
 var staticFS embed.FS
 
-var pkgRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_+-]*$`)
+// pkgRe bounds the length too: the name goes into URLs and cache keys.
+var pkgRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_+-]{0,99}$`)
+
+// ghNameRe is what a GitHub owner or repository name may look like. The values
+// come from package.nix and go into an API path, so nothing else gets through.
+var ghNameRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,100}$`)
+
+func ghName(s string) bool { return ghNameRe.MatchString(s) && s != "." && s != ".." }
 
 type entry struct {
 	mu  sync.Mutex
 	val any
 	at  time.Time
+	ttl time.Duration // of the last call, for the sweep
 	err error
 }
 
@@ -51,6 +60,7 @@ type App struct {
 	mu          sync.Mutex
 	cache       map[string]*entry
 	sem         chan struct{}
+	limit       *limiter
 }
 
 var errNotFound = errors.New("not found")
@@ -63,6 +73,9 @@ func memo[T any](ctx context.Context, a *App, key string, ttl time.Duration, fn 
 	a.mu.Lock()
 	e := a.cache[key]
 	if e == nil {
+		if len(a.cache) >= maxEntries {
+			a.sweepLocked(time.Now())
+		}
 		e = &entry{}
 		a.cache[key] = e
 	}
@@ -80,13 +93,25 @@ func memo[T any](ctx context.Context, a *App, key string, ttl time.Duration, fn 
 			return zero, e.err
 		}
 	}
-	a.sem <- struct{}{}
+	select {
+	case a.sem <- struct{}{}:
+	case <-ctx.Done():
+		return zero, ctx.Err()
+	}
 	v, err := fn()
 	<-a.sem
 	if err != nil && (ctx.Err() != nil || userBad(ctx)) {
 		return zero, err // do not cache a canceled request or one made with a rejected user token
 	}
-	e.at, e.err = time.Now(), err
+	if err != nil && userOf(ctx) != nil && !errors.Is(err, errNotFound) {
+		// A failure with a user's token may be that user's alone (their rate
+		// limit): it must not reach the others through the shared cache.
+		if old, ok := e.val.(T); ok {
+			return old, nil
+		}
+		return zero, err
+	}
+	e.at, e.ttl, e.err = time.Now(), ttl, err
 	if err == nil {
 		e.val = v
 		return v, nil
@@ -337,7 +362,7 @@ func (a *App) status(ctx context.Context, pkg string) *Status {
 			fail("master", errors.New(s.Channels[0].Error))
 		}
 		owner, repo := first(ownerRe, src), first(repoRe, src)
-		if owner == "" || repo == "" {
+		if !ghName(owner) || !ghName(repo) { // also: not there, or a Nix expression
 			return
 		}
 		gh, ttl := a.hub(ctx)
@@ -376,12 +401,26 @@ func (a *App) runs(ctx context.Context, pkg string) ([]Run, error) {
 			ttl = 5 * time.Minute
 		}
 		wg.Go(func() {
-			body, err := a.get(ctx, runs[i].URL, "", ttl)
+			// Only the parsed run is kept, not the log. The modification time is
+			// in the key, so a log that was written to again is read again.
+			key := fmt.Sprintf("run:%s@%d", runs[i].URL, runs[i].Time.Unix())
+			r, err := memo(ctx, a, key, ttl, func() (Run, error) {
+				body, err := a.fetch(ctx, runs[i].URL, "")
+				if err != nil {
+					return Run{}, err
+				}
+				r := runs[i]
+				parseLog(&r, body)
+				return r, nil
+			})
 			if err != nil {
 				runs[i].Reason = err.Error()
 				return
 			}
-			parseLog(&runs[i], body, time.Now())
+			if r.Outcome == "failed" && time.Since(r.Time) < 30*time.Minute {
+				r.Outcome, r.Reason = "running", "Log is still being written"
+			}
+			runs[i] = r
 		})
 	}
 	wg.Wait()
@@ -498,9 +537,19 @@ func main() {
 		}
 		h = au.wrap(h)
 	}
+	go func() {
+		for range time.Tick(10 * time.Minute) {
+			a.sweep(time.Now())
+		}
+	}()
 	slog.Info("nixtrack listening", "url", "http://"+*addr, "defaultPackage", *pkg, "githubToken", a.hasToken,
 		"oidc", oc != nil, "githubLogin", gc != nil)
-	srv := &http.Server{Addr: *addr, Handler: h, ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{
+		Addr: *addr, Handler: secure(h), MaxHeaderBytes: 64 << 10,
+		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 15 * time.Second,
+		WriteTimeout: 2 * time.Minute, // a first load waits for many upstream calls
+		IdleTimeout:  2 * time.Minute,
+	}
 	slog.Error("server stopped", "err", srv.ListenAndServe())
 	os.Exit(1)
 }
@@ -530,6 +579,7 @@ func newApp(token, ghBase string) (*App, error) {
 		http: hc, gh: gh, ghOpts: opts, hasToken: token != "", apiTTL: ttl,
 		logs: "https://nixpkgs-update-logs.nixos.org", hydra: "https://hydra.nixos.org",
 		cache: map[string]*entry{}, sem: make(chan struct{}, 8),
+		limit: newLimiter(30, 2*time.Second),
 	}, nil
 }
 
@@ -563,8 +613,13 @@ func (a *App) routes(def string) http.Handler {
 			http.Error(w, "invalid package name", http.StatusBadRequest)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
+		if ok, wait := a.limit.allow(clientKey(r), time.Now()); !ok {
+			w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+			http.Error(w, "too many requests, try again in a moment", http.StatusTooManyRequests)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
 		s := a.status(r.Context(), pkg)
 		if u := userOf(r.Context()); u != nil && u.bad.Load() {
 			// GitHub rejected the user's token: end that login. Where the login is

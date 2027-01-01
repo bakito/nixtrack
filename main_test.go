@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -234,4 +235,177 @@ func TestPreview(t *testing.T) {
 		t.Skip()
 	}
 	t.Fatal(http.ListenAndServe("127.0.0.1:8099", fake(t, false).routes("kubexporter")))
+}
+
+func statusCode(t *testing.T, h http.Handler, query string) int {
+	t.Helper()
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/status"+query, nil))
+	return w.Code
+}
+
+func TestLongName(t *testing.T) {
+	h := fake(t, false).routes("")
+	if c := statusCode(t, h, "?pkg="+strings.Repeat("a", 101)); c != http.StatusBadRequest {
+		t.Fatalf("101 characters: %d", c)
+	}
+	if c := statusCode(t, h, "?pkg="+strings.Repeat("a", 100)); c != http.StatusOK {
+		t.Fatalf("100 characters: %d", c)
+	}
+}
+
+// An owner that is not a plain name must not reach the GitHub API path.
+func TestOwnerNotAName(t *testing.T) {
+	var releases atomic.Int32
+	a := fakeWith(t, false, func(w http.ResponseWriter, r *http.Request) bool {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/package.nix"):
+			nix := `version = "0.10.8"; owner = "../../user"; repo = "kubexporter";`
+			fmt.Fprintf(w, `{"type":"file","encoding":"base64","content":%q}`, base64.StdEncoding.EncodeToString([]byte(nix)))
+			return true
+		case strings.Contains(r.URL.Path, "releases") || r.URL.Path == "/user":
+			releases.Add(1)
+		}
+		return false
+	})
+	s := a.status(context.Background(), "kubexporter")
+	if releases.Load() != 0 || s.Release != nil || s.Master != "0.10.8" {
+		t.Fatalf("calls %d, release %+v, master %q", releases.Load(), s.Release, s.Master)
+	}
+	for _, n := range []string{"", ".", "..", "a/b", "a?b", "${owner}", "a b"} {
+		if ghName(n) {
+			t.Errorf("%q passed as a name", n)
+		}
+	}
+	if !ghName("bakito") || !ghName("go-github.v2_x") {
+		t.Error("a plain name did not pass")
+	}
+}
+
+func TestSweep(t *testing.T) {
+	a := fake(t, false)
+	now := time.Now()
+	a.cache["fresh"] = &entry{at: now, ttl: time.Minute}
+	a.cache["expired"] = &entry{at: now.Add(-3 * time.Hour), ttl: time.Minute}
+	a.cache["never filled"] = &entry{}
+	busy := &entry{}
+	busy.mu.Lock()
+	a.cache["busy"] = busy
+	a.sweep(now)
+	if len(a.cache) != 2 || a.cache["fresh"] == nil || a.cache["busy"] == nil {
+		t.Fatalf("left after the sweep: %d", len(a.cache))
+	}
+	busy.mu.Unlock()
+	delete(a.cache, "busy")
+
+	// Filling past the limit through memo keeps the cache bounded and the newest entries.
+	for i := range maxEntries + 500 {
+		if _, err := memo(t.Context(), a, fmt.Sprint("k", i), time.Hour, func() (int, error) { return i, nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := len(a.cache); n > maxEntries {
+		t.Fatalf("%d entries, limit %d", n, maxEntries)
+	}
+	if a.cache[fmt.Sprint("k", maxEntries+499)] == nil || a.cache["k0"] != nil {
+		t.Fatal("the sweep did not drop the oldest entries")
+	}
+}
+
+func TestRateLimit(t *testing.T) {
+	h := fake(t, false).routes("")
+	for i := range 30 {
+		if c := statusCode(t, h, "?pkg=kubexporter"); c != http.StatusOK {
+			t.Fatalf("request %d: %d", i+1, c)
+		}
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/status?pkg=kubexporter", nil))
+	if w.Code != http.StatusTooManyRequests || w.Header().Get("Retry-After") == "" {
+		t.Fatalf("request 31: %d, Retry-After %q", w.Code, w.Header().Get("Retry-After"))
+	}
+
+	l, now := newLimiter(2, time.Second), time.Now()
+	for i, want := range []bool{true, true, false} {
+		if ok, _ := l.allow("a", now); ok != want {
+			t.Errorf("call %d: %v", i+1, ok)
+		}
+	}
+	if ok, _ := l.allow("b", now); !ok {
+		t.Error("another client was limited too")
+	}
+	if ok, _ := l.allow("a", now.Add(time.Second)); !ok {
+		t.Error("no request after the wait")
+	}
+}
+
+func TestClientKey(t *testing.T) {
+	for addr, want := range map[string]string{
+		"192.0.2.7:1234":            "192.0.2.7",
+		"[::ffff:192.0.2.7]:1234":   "192.0.2.7",
+		"[2001:db8:1:2:3:4:5:6]:80": "2001:db8:1:2::/64",
+		"[2001:db8:1:2::9]:80":      "2001:db8:1:2::/64",
+	} {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+		r.RemoteAddr = addr
+		if got := clientKey(r); got != want {
+			t.Errorf("%s: %q, want %q", addr, got, want)
+		}
+	}
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+	r = r.WithContext(context.WithValue(r.Context(), ghUserKey{}, &ghUser{login: "alice"}))
+	if got := clientKey(r); got != "gh:alice" {
+		t.Errorf("with a login: %q", got)
+	}
+}
+
+// A failure with a user's token is not cached for the others.
+func TestUserErrorNotShared(t *testing.T) {
+	a := fake(t, false)
+	user := context.WithValue(t.Context(), ghUserKey{}, &ghUser{login: "alice"})
+	calls := 0
+	failing := func() (string, error) { calls++; return "", fmt.Errorf("HTTP %d", http.StatusForbidden) }
+	if _, err := memo(user, a, "k", time.Hour, failing); err == nil {
+		t.Fatal("no error for the user")
+	}
+	v, err := memo(t.Context(), a, "k", time.Hour, func() (string, error) { calls++; return "ok", nil })
+	if err != nil || v != "ok" || calls != 2 {
+		t.Fatalf("%q %v after %d calls", v, err, calls)
+	}
+	// With a good value there, the user's failure serves that and leaves it in place.
+	a.cache["k"].at = time.Now().Add(-2 * time.Hour)
+	if v, err := memo(user, a, "k", time.Hour, failing); err != nil || v != "ok" || a.cache["k"].err != nil {
+		t.Fatalf("%q %v", v, err)
+	}
+}
+
+func TestSecurityHeaders(t *testing.T) {
+	w := httptest.NewRecorder()
+	secure(fake(t, false).routes("")).ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
+	csp := w.Header().Get("Content-Security-Policy")
+	for _, want := range []string{"default-src 'none'", "script-src 'sha256-", "style-src 'sha256-", "frame-ancestors 'none'"} {
+		if !strings.Contains(csp, want) {
+			t.Errorf("CSP %q lacks %q", csp, want)
+		}
+	}
+	if strings.Contains(csp, "unsafe") {
+		t.Errorf("CSP %q", csp)
+	}
+	if w.Header().Get("X-Content-Type-Options") != "nosniff" || w.Header().Get("X-Frame-Options") != "DENY" {
+		t.Errorf("headers %v", w.Header())
+	}
+	// Anything inline besides the one style and the one script would be blocked.
+	page := string(indexHTML)
+	if strings.Count(page, "<style") != 1 || strings.Count(page, "<script") != 1 || strings.Contains(page, "style=") ||
+		strings.Contains(page, " onclick=") {
+		t.Error("index.html has inline code or style that the CSP does not cover")
+	}
+}
+
+func TestRunningLog(t *testing.T) {
+	r := Run{Time: time.Now()}
+	parseLog(&r, head+"still building\n")
+	if r.Outcome != "failed" {
+		t.Fatalf("outcome %q", r.Outcome)
+	}
 }
