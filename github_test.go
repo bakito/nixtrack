@@ -20,6 +20,7 @@ import (
 // fake answer 401 to the user's token.
 type hubSite struct {
 	app     *httptest.Server
+	nix     *App
 	c       *http.Client
 	revoked atomic.Bool
 	mu      sync.Mutex
@@ -53,6 +54,7 @@ func newHubSite(t *testing.T, required ...bool) *hubSite {
 		}
 		return true
 	})
+	h.nix = a
 	h.app = httptest.NewUnstartedServer(nil)
 	h.app.Start()
 	t.Cleanup(h.app.Close)
@@ -212,5 +214,29 @@ func TestGitHubCookieForged(t *testing.T) {
 		if _, body := h.get(t, "/api/user"); body != `{"login":""}` {
 			t.Fatalf("forged cookie %q: %q", v, body)
 		}
+	}
+}
+
+// Someone whose GitHub login is named as an admin is told so, and gets the
+// Redis statistics; someone else gets neither.
+func TestGitHubAdmin(t *testing.T) {
+	h := newHubSite(t)
+	h.login(t)
+	if _, body := h.get(t, "/api/user"); body != `{"login":"alice"}` {
+		t.Fatalf("not an admin: %q", body)
+	}
+	if code, _ := h.get(t, "/api/redis"); code != http.StatusNotFound {
+		t.Fatalf("statistics for someone who is not an admin: %d", code)
+	}
+	h.nix.admins = map[string]bool{"alice": true}
+	if _, body := h.get(t, "/api/user"); body != `{"login":"alice","admin":true}` {
+		t.Fatalf("admin: %q", body)
+	}
+	if code, body := h.get(t, "/api/redis"); code != http.StatusOK || !strings.Contains(body, `"state":"off"`) {
+		t.Fatalf("statistics for an admin: %d %s", code, body)
+	}
+	h.get(t, "/auth/github/logout")
+	if code, _ := h.get(t, "/api/redis"); code != http.StatusNotFound {
+		t.Fatalf("statistics after logout: %d", code)
 	}
 }

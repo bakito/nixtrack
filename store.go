@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -367,4 +368,120 @@ func (a *App) sampleLoop(ctx context.Context) {
 			return
 		}
 	}
+}
+
+// RedisStats is what the statistics view shows.
+type RedisStats struct {
+	State  string `json:"state"` // off: not configured, up, down
+	Error  string `json:"error,omitempty"`
+	Paused bool   `json:"paused,omitempty"` // nixtrack leaves the Redis alone after a failure
+
+	Version       string `json:"version,omitempty"`
+	UptimeSeconds int64  `json:"uptimeSeconds,omitempty"`
+	Clients       int64  `json:"clients,omitempty"`
+	UsedMemory    int64  `json:"usedMemory,omitempty"`
+	MaxMemory     int64  `json:"maxMemory,omitempty"` // 0: no limit
+	Policy        string `json:"policy,omitempty"`
+	Hits          int64  `json:"hits"`
+	Misses        int64  `json:"misses"`
+	Evicted       int64  `json:"evicted"`
+	Expired       int64  `json:"expired"`
+	LastSave      int64  `json:"lastSave,omitempty"` // Unix time
+	LastSaveOK    bool   `json:"lastSaveOk"`
+
+	Keys      int64 `json:"keys"`      // all keys of the database
+	CacheKeys int64 `json:"cacheKeys"` // cache entries of nixtrack
+	// Packages are the ones of the queue history, last opened first.
+	Packages []TrackedPackage `json:"packages"`
+}
+
+type TrackedPackage struct {
+	Name   string    `json:"name"`
+	Opened time.Time `json:"opened"`
+	Points int64     `json:"points"`
+}
+
+// stats reads the figures of the Redis and of what nixtrack keeps in it.
+func (s *redisStore) stats(ctx context.Context) (*RedisStats, error) {
+	st := &RedisStats{State: "up", Packages: []TrackedPackage{}}
+	info, err := s.c.Info(ctx).Result()
+	if err != nil {
+		return nil, err
+	}
+	f := map[string]string{}
+	for line := range strings.SplitSeq(info, "\n") {
+		if k, v, ok := strings.Cut(strings.TrimSpace(line), ":"); ok {
+			f[k] = v
+		}
+	}
+	num := func(k string) int64 { n, _ := strconv.ParseInt(f[k], 10, 64); return n }
+	st.Version, st.Policy = f["redis_version"], f["maxmemory_policy"]
+	st.UptimeSeconds, st.Clients = num("uptime_in_seconds"), num("connected_clients")
+	st.UsedMemory, st.MaxMemory = num("used_memory"), num("maxmemory")
+	st.Hits, st.Misses = num("keyspace_hits"), num("keyspace_misses")
+	st.Evicted, st.Expired = num("evicted_keys"), num("expired_keys")
+	st.LastSave, st.LastSaveOK = num("rdb_last_save_time"), f["rdb_last_bgsave_status"] == "ok"
+
+	if st.Keys, err = s.c.DBSize(ctx).Result(); err != nil {
+		return nil, err
+	}
+	// Counted with SCAN, which does not block the Redis as KEYS would.
+	var cur uint64
+	for {
+		keys, next, err := s.c.Scan(ctx, cur, storePrefix+"*", 1000).Result()
+		if err != nil {
+			return nil, err
+		}
+		for _, k := range keys {
+			if !strings.HasPrefix(k, storePrefix+"hist:") {
+				st.CacheKeys++
+			}
+		}
+		if cur = next; cur == 0 {
+			break
+		}
+	}
+	seen, err := s.c.ZRevRangeWithScores(ctx, histSeenKey, 0, -1).Result()
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, len(seen))
+	counts := make([]*redis.IntCmd, len(seen))
+	for i, z := range seen {
+		names[i] = fmt.Sprint(z.Member)
+	}
+	if len(names) > 0 {
+		_, err = s.c.Pipelined(ctx, func(p redis.Pipeliner) error {
+			for i, n := range names {
+				counts[i] = p.ZCard(ctx, histQueueKey+n)
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	for i, z := range seen {
+		st.Packages = append(st.Packages, TrackedPackage{names[i], time.Unix(int64(z.Score), 0).UTC(), counts[i].Val()})
+	}
+	return st, nil
+}
+
+// redisStats is the answer of the statistics view. It asks the Redis even
+// while nixtrack leaves it alone after a failure: the view is there to see
+// what is wrong.
+func (a *App) redisStats(ctx context.Context) *RedisStats {
+	if a.redis == nil {
+		return &RedisStats{State: "off", Packages: []TrackedPackage{}}
+	}
+	paused := time.Now().UnixNano() < a.storeDown.Load()
+	ctx, cancel := context.WithTimeout(ctx, 3*storeTimeout)
+	defer cancel()
+	st, err := a.redis.stats(ctx)
+	if err != nil {
+		slog.Warn("Redis statistics failed", "err", err)
+		return &RedisStats{State: "down", Error: err.Error(), Paused: paused, Packages: []TrackedPackage{}}
+	}
+	st.Paused = paused
+	return st
 }

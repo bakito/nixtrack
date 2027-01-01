@@ -61,9 +61,11 @@ type App struct {
 	apiTTL      time.Duration
 	mu          sync.Mutex
 	cache       map[string]*entry
-	store       store        // shared cache behind the one in memory; nil without Redis
-	storeDown   atomic.Int64 // UnixNano until which the store is left alone after a failure
-	hist        history      // queue positions over time; nil without Redis
+	store       store           // shared cache behind the one in memory; nil without Redis
+	storeDown   atomic.Int64    // UnixNano until which the store is left alone after a failure
+	hist        history         // queue positions over time; nil without Redis
+	redis       *redisStore     // for the statistics view; nil without Redis
+	admins      map[string]bool // GitHub logins, in lower case, that may see the statistics
 	sem         chan struct{}
 	limit       *limiter
 }
@@ -567,13 +569,18 @@ func main() {
 		os.Exit(1)
 	}
 	if rs != nil {
-		a.store, a.hist = rs, rs
+		a.store, a.hist, a.redis = rs, rs, rs
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		if err := rs.ping(ctx); err != nil {
 			// Not fatal: an outage later is tolerated too.
 			slog.Warn("Redis is not reachable, starting without the shared cache for now", "err", err)
 		}
 		cancel()
+	}
+	a.admins = adminsFromEnv()
+	if len(a.admins) > 0 && os.Getenv("GITHUB_CLIENT_ID") == "" {
+		slog.Error("NIXTRACK_ADMINS names GitHub logins, so it needs the GitHub login (GITHUB_CLIENT_ID)")
+		os.Exit(1)
 	}
 	h := a.routes(*pkg)
 	gc, err := githubFromEnv()
@@ -614,7 +621,7 @@ func main() {
 		go a.sampleLoop(context.Background())
 	}
 	slog.Info("nixtrack listening", "url", "http://"+*addr, "defaultPackage", *pkg, "githubToken", a.hasToken,
-		"oidc", oc != nil, "githubLogin", gc != nil, "redis", rs != nil)
+		"oidc", oc != nil, "githubLogin", gc != nil, "redis", rs != nil, "admins", len(a.admins))
 	srv := &http.Server{
 		Addr: *addr, Handler: secure(a.probes(h)), MaxHeaderBytes: 64 << 10,
 		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 15 * time.Second,
@@ -655,6 +662,24 @@ func (a *App) probes(next http.Handler) http.Handler {
 	})
 	mux.Handle("/", next)
 	return mux
+}
+
+// adminsFromEnv reads NIXTRACK_ADMINS: GitHub logins, separated by commas or
+// spaces. GitHub logins do not differ by case.
+func adminsFromEnv() map[string]bool {
+	m := map[string]bool{}
+	for _, n := range strings.FieldsFunc(os.Getenv("NIXTRACK_ADMINS"), func(r rune) bool { return r == ',' || r == ' ' }) {
+		m[strings.ToLower(n)] = true
+	}
+	return m
+}
+
+// isAdmin reports whether the request comes from a GitHub login that is
+// named in NIXTRACK_ADMINS. The login is the one GitHub gave at the login;
+// it is read from the encrypted cookie.
+func (a *App) isAdmin(ctx context.Context) bool {
+	u := userOf(ctx)
+	return u != nil && u.login != "" && a.admins[strings.ToLower(u.login)]
 }
 
 // checkHealth asks the nixtrack that listens on addr for /healthz.
@@ -726,6 +751,24 @@ func (a *App) routes(def string) http.Handler {
 	mux.HandleFunc("GET /favicon.ico", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "public, max-age=86400")
 		http.ServeFileFS(w, r, staticFS, "static/favicon.ico")
+	})
+	// Statistics of the Redis, for the logins named in NIXTRACK_ADMINS. For
+	// everyone else the path does not exist.
+	mux.HandleFunc("GET /api/redis", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if !a.isAdmin(r.Context()) {
+			http.NotFound(w, r)
+			return
+		}
+		if ok, wait := a.limit.allow(clientKey(r), time.Now()); !ok {
+			w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+			http.Error(w, "too many requests, try again in a moment", http.StatusTooManyRequests)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(a.redisStats(r.Context())); err != nil {
+			slog.Warn("writing Redis statistics", "err", err)
+		}
 	})
 	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) {
 		pkg := r.URL.Query().Get("pkg")

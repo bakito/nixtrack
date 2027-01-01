@@ -104,6 +104,7 @@ Everything is optional.
 | `OIDC_*` | [Login (OIDC)](#login-oidc) |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GITHUB_REDIRECT_URL` | [Login with GitHub](#login-with-github) |
 | `NIXTRACK_REDIS_URL` | [Redis cache](#redis-cache) and [queue history](#queue-history) |
+| `NIXTRACK_ADMINS` | GitHub logins that may see the [Redis statistics](#statistics-view) |
 
 ## Login (OIDC)
 
@@ -241,6 +242,31 @@ matters:
 - The queue history too: enough memory and `noeviction`, or `volatile-ttl`.
   It also needs persistence (RDB or AOF), or it is lost when the Redis
   restarts. Unlike the cache, it cannot be fetched again.
+
+### Statistics view
+
+Off unless `NIXTRACK_ADMINS` is set: GitHub logins, separated by commas or
+spaces. It needs the [login with GitHub](#login-with-github), as that is where
+the names come from; nixtrack does not start with admins and without it.
+
+    -e NIXTRACK_ADMINS=alice,bob
+
+Someone who is logged in with one of these names gets a "Redis" link at the
+top of the page. The view, also at `/?view=redis`, shows:
+
+- whether the Redis answers, its version, uptime and clients,
+- memory in use, the limit and what happens when it is full,
+- the number of keys and of nixtrack's cache entries,
+- lookups found and not found, keys expired and evicted,
+- the last save to disk,
+- the packages of the queue history, with when they were last opened and how
+  many positions are stored.
+
+The data is at `/api/redis`. For everyone else, logged in or not, that path
+answers 404 and there is no link. Names are compared without regard to case.
+The name is the one GitHub gave when the person logged in, kept in the
+encrypted cookie for up to 30 days; taking a name out of `NIXTRACK_ADMINS`
+works at the next start.
 
 ## Release
 
