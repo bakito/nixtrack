@@ -27,6 +27,7 @@ it with `devbox shell`, or put `devbox run --` in front of a command.
 |---|---|
 | `task` | Lint, test and build |
 | `task lint` | Format and lint the code, audit the workflows |
+| `task lint-fix` | Format the code and fix the lint findings that can be fixed automatically |
 | `task test` | Run the tests; they need no Redis |
 | `task vuln` | Check the code and its dependencies for known vulnerabilities |
 | `task build` | Build the `nixtrack` binary |
@@ -305,7 +306,7 @@ server, so use it only where that is people you trust. It excludes the rest:
 nixtrack does not start with `-open-admin` and a login, or with `-open-admin`
 and `NIXTRACK_ADMINS`.
 
-An admin gets a "Redis" link at the top of the page. The view, also at
+An admin gets a "Stats" link at the top of the page. The view, also at
 `/?view=redis`, shows:
 
 - whether the Redis answers, its version, uptime and clients,
