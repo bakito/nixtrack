@@ -1,17 +1,19 @@
-package main
+package track
 
 import (
 	"fmt"
 	"regexp"
 	"strings"
 	"time"
+
+	"nixtrack/internal/parse"
 )
 
 // derive turns the raw data into the five-stage view for the newest version.
 func derive(s *Status) {
 	s.Target = s.Master
 	raise := func(v string) {
-		if v != "" && (s.Target == "" || cmpVer(v, s.Target) > 0) {
+		if v != "" && (s.Target == "" || parse.CmpVer(v, s.Target) > 0) {
 			s.Target = v
 		}
 	}
@@ -27,10 +29,10 @@ func derive(s *Status) {
 		return
 	}
 	t := s.Target
-	inMaster := s.Master != "" && cmpVer(s.Master, t) >= 0
+	inMaster := s.Master != "" && parse.CmpVer(s.Master, t) >= 0
 	for i := range s.Channels {
 		c := &s.Channels[i]
-		c.Reached = c.Version != "" && cmpVer(c.Version, t) >= 0
+		c.Reached = c.Version != "" && parse.CmpVer(c.Version, t) >= 0
 	}
 
 	// Newest PR and newest bot run for the target version.
@@ -43,7 +45,7 @@ func derive(s *Status) {
 			}
 		}
 	}
-	var run *Run
+	var run *parse.Run
 	for i := range s.Runs {
 		if s.Runs[i].New == t {
 			run = &s.Runs[i]

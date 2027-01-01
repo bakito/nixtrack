@@ -42,6 +42,19 @@ The local Redis listens on `127.0.0.1:6379`, is configured in
 stop a Redis that is already running. The Redis tasks use `devbox services`, so
 they need the `devbox` command.
 
+The code is `main.go`, which reads the flags and the environment and puts the
+parts together, and the packages under `internal/`:
+
+| Package | |
+|---|---|
+| `track` | Reads where a package is in its update cycle and derives the five stages; queue history and searches |
+| `parse` | Parses the queue page, the log index, the bot logs and `package.nix`; compares versions |
+| `cache` | The cache in memory, with the Redis behind it |
+| `store` | The Redis: shared cache, queue history, searches of logged-in users, statistics |
+| `login` | The OIDC login, the login with GitHub, and who is an admin |
+| `web` | The page (`index.html`, `static/`), its API, the health checks, the request limit and the security headers |
+| `testsite` | Stands in for the sites nixtrack reads, for the tests |
+
 ## Running
 
 Container image, built with [ko](https://ko.build) into the local Docker daemon:
