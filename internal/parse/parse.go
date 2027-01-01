@@ -210,6 +210,53 @@ func Version(nix string) string { return first(pkgVerRe, nix) }
 // empty when it is not there as a literal.
 func Source(nix string) (owner, repo string) { return first(ownerRe, nix), first(repoRe, nix) }
 
+// ByName is where a package is under pkgs/by-name.
+func ByName(attr string) string {
+	return "pkgs/by-name/" + strings.ToLower(attr[:min(2, len(attr))]) + "/" + attr + "/package.nix"
+}
+
+// Locate finds the file of a package in all-packages.nix, for the packages
+// that are not under pkgs/by-name. It follows aliases such as go = go_1_27 to
+// the callPackage with the path. Where that ends at a name with no
+// callPackage, the path is the one under pkgs/by-name, which may not exist.
+// An attribute that all-packages.nix does not define gives "".
+func Locate(top, attr string) string {
+	const path = `callPackage\s+\.\./([A-Za-z0-9_.+/-]+)`
+	for i := range 5 { // aliases in a row; more is a loop
+		name := regexp.QuoteMeta(attr)
+		// At the top level first: the same name is also an argument of other packages.
+		m := match(`(?m)^  `+name+`\s*=\s*(?:([A-Za-z0-9_+-]+);|[^;\n]*?\b`+path+`)`, top)
+		if m == nil {
+			// Not at the start of a line: inherit ({ go_1_27 = callPackage ...; }) go_1_27;
+			if m = match(`[\s{(]`+name+`\s*=\s*()`+path, top); m == nil {
+				if i > 0 {
+					return ByName(attr)
+				}
+				return ""
+			}
+		}
+		switch {
+		case m[1] != "":
+			attr = m[1]
+		case strings.Contains(m[2], ".."):
+			return ""
+		case strings.HasSuffix(m[2], ".nix"):
+			return "pkgs/" + m[2]
+		default:
+			return "pkgs/" + strings.TrimSuffix(m[2], "/") + "/default.nix"
+		}
+	}
+	return ""
+}
+
+func match(re, s string) []string {
+	r, err := regexp.Compile(re)
+	if err != nil {
+		return nil
+	}
+	return r.FindStringSubmatch(s)
+}
+
 func first(re *regexp.Regexp, s string) string {
 	if m := re.FindStringSubmatch(s); m != nil {
 		return m[1]

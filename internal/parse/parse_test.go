@@ -52,3 +52,24 @@ func TestParseQueuePositions(t *testing.T) {
 		t.Error("a time from nonsense")
 	}
 }
+
+func TestLocate(t *testing.T) {
+	for attr, want := range map[string]string{
+		"go":                "pkgs/development/compilers/go/1.27.nix",
+		"go_latest":         "pkgs/development/compilers/go/1.27.nix",
+		"go_1_27":           "pkgs/development/compilers/go/1.27.nix",
+		"go_1_26":           "pkgs/development/compilers/go/1.26.nix",
+		"gcc":               "pkgs/development/compilers/gcc/default.nix",
+		"wrapped":           "pkgs/tools/wrapped/default.nix",
+		"kubexporter-alias": "pkgs/by-name/ku/kubexporter/package.nix",
+		"python3":           "pkgs/by-name/py/python313/package.nix",
+		"kubexporter":       "", // not in all-packages.nix
+		"loop":              "",
+		"up":                "", // a path out of pkgs
+		"g.":                "", // the name is not a pattern
+	} {
+		if got := Locate(testsite.AllPackages, attr); got != want {
+			t.Errorf("%s: %q, want %q", attr, got, want)
+		}
+	}
+}

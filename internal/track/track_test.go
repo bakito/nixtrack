@@ -312,3 +312,28 @@ func TestRedisStats(t *testing.T) {
 		t.Errorf("Redis down: %+v", st)
 	}
 }
+
+// go is not under pkgs/by-name: all-packages.nix says where it is, and is
+// read once for each branch, not for each package.
+func TestOutsideByName(t *testing.T) {
+	var tops atomic.Int32
+	a := fakeWith(t, false, func(_ http.ResponseWriter, r *http.Request) bool {
+		if strings.HasSuffix(r.URL.Path, "/all-packages.nix") {
+			tops.Add(1)
+		}
+		return false
+	})
+	for _, pkg := range []string{"go", "go_latest"} {
+		s := a.Status(context.Background(), pkg)
+		if s.Master != "1.27.5" || s.Errors["master"] != "" {
+			t.Fatalf("%s: master %q, errors %v", pkg, s.Master, s.Errors)
+		}
+	}
+	if n := tops.Load(); n != 6 {
+		t.Errorf("all-packages.nix read %d times, want 6", n)
+	}
+	s := a.Status(context.Background(), "python3")
+	if s.Master != "" || s.Channels[0].Error != "not found in nixpkgs on this branch" {
+		t.Errorf("python3: master %q, channel %+v", s.Master, s.Channels[0])
+	}
+}

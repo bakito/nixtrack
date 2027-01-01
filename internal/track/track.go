@@ -270,6 +270,53 @@ func (a *Tracker) branches(ctx context.Context) ([]string, error) {
 	return out, err
 }
 
+// all-packages.nix says where the packages outside pkgs/by-name are. It is
+// large and packages rarely move, so it is kept for longer than the rest.
+const (
+	topPath = "pkgs/top-level/all-packages.nix"
+	topTTL  = 6 * time.Hour
+)
+
+// file reads a file of nixpkgs on a branch.
+func (a *Tracker) file(ctx context.Context, branch, path string, ttl time.Duration) (string, error) {
+	gh, _ := a.hub(ctx)
+	return cache.Memo(ctx, a.cache, "gh:file:"+branch+":"+path, ttl, func() (string, error) {
+		f, _, _, err := gh.Repositories.GetContents(
+			ctx,
+			"NixOS",
+			"nixpkgs",
+			path,
+			&github.RepositoryContentGetOptions{Ref: branch},
+		)
+		if err != nil {
+			return "", ghErr(err)
+		}
+		if f == nil {
+			return "", cache.ErrNotFound
+		}
+		return f.GetContent()
+	})
+}
+
+// source reads the file that defines pkg on a branch: the one all-packages.nix
+// names, as for go, and the one under pkgs/by-name otherwise. all-packages.nix
+// comes first because it is cached for all packages, so a package outside
+// pkgs/by-name does not cost a failed request every time.
+func (a *Tracker) source(ctx context.Context, branch, pkg string) (string, error) {
+	_, ttl := a.hub(ctx)
+	byName := parse.ByName(pkg)
+	if top, err := a.file(ctx, branch, topPath, topTTL); err == nil {
+		if path := parse.Locate(top, pkg); path != "" && path != byName {
+			body, err := a.file(ctx, branch, path, ttl)
+			if !errors.Is(err, cache.ErrNotFound) {
+				return body, err
+			}
+			// The package may have moved since all-packages.nix was read.
+		}
+	}
+	return a.file(ctx, branch, byName, ttl)
+}
+
 // Status reads everything about pkg. What could not be read is in Errors.
 func (a *Tracker) Status(ctx context.Context, pkg string) *Status {
 	s := &Status{
@@ -325,32 +372,15 @@ func (a *Tracker) Status(ctx context.Context, pkg string) *Status {
 		for i, b := range br {
 			cw.Go(func() {
 				c := Channel{Name: b}
-				path := fmt.Sprintf("pkgs/by-name/%s/%s/package.nix", strings.ToLower(pkg[:min(2, len(pkg))]), pkg)
-				gh, ttl := a.hub(ctx)
-				body, err := cache.Memo(ctx, a.cache, "gh:file:"+b+":"+path, ttl, func() (string, error) {
-					f, _, _, err := gh.Repositories.GetContents(
-						ctx,
-						"NixOS",
-						"nixpkgs",
-						path,
-						&github.RepositoryContentGetOptions{Ref: b},
-					)
-					if err != nil {
-						return "", ghErr(err)
-					}
-					if f == nil {
-						return "", cache.ErrNotFound
-					}
-					return f.GetContent()
-				})
+				body, err := a.source(ctx, b, pkg)
 				if errors.Is(err, cache.ErrNotFound) {
-					c.Error = "not in pkgs/by-name on this branch"
+					c.Error = "not found in nixpkgs on this branch"
 				} else if err != nil {
 					c.Error = err.Error()
 				}
 				c.Version = parse.Version(body)
 				if err == nil && c.Version == "" {
-					c.Error = "no literal version in package.nix"
+					c.Error = "no literal version in the file of the package"
 				}
 				if i == 0 {
 					src = body
