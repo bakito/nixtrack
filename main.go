@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -541,7 +542,16 @@ func main() {
 	}
 	addr := flag.String("addr", defAddr, "listen address; the default can be set with NIXTRACK_ADDR")
 	pkg := flag.String("pkg", "", "default package (optional)")
+	health := flag.Bool("health", false, "ask the nixtrack listening on -addr whether it is healthy, and exit with 0 or 1")
 	flag.Parse()
+	if *health {
+		// For a container healthcheck: the image has no shell and no curl.
+		if err := checkHealth(*addr); err != nil {
+			fmt.Fprintln(os.Stderr, "unhealthy:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if *pkg != "" && !pkgRe.MatchString(*pkg) {
 		slog.Error("invalid package name", "pkg", *pkg)
 		os.Exit(1)
@@ -606,7 +616,7 @@ func main() {
 	slog.Info("nixtrack listening", "url", "http://"+*addr, "defaultPackage", *pkg, "githubToken", a.hasToken,
 		"oidc", oc != nil, "githubLogin", gc != nil, "redis", rs != nil)
 	srv := &http.Server{
-		Addr: *addr, Handler: secure(h), MaxHeaderBytes: 64 << 10,
+		Addr: *addr, Handler: secure(a.probes(h)), MaxHeaderBytes: 64 << 10,
 		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 15 * time.Second,
 		WriteTimeout: 2 * time.Minute, // a first load waits for many upstream calls
 		IdleTimeout:  2 * time.Minute,
@@ -616,6 +626,62 @@ func main() {
 }
 
 const userAgent = "nixtrack (self-hosted nixpkgs update tracker)"
+
+// probes answers the health checks in front of the logins, as whoever asks
+// them has no session.
+//
+//   - /healthz: the process serves requests.
+//   - /readyz: the same, and in the body whether the Redis answers. A Redis
+//     that is down does not make nixtrack unready: it works without it.
+func (a *App) probes(next http.Handler) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = io.WriteString(w, "ok\n")
+	})
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		redis := "off"
+		if a.store != nil {
+			ctx, cancel := context.WithTimeout(r.Context(), storeTimeout)
+			redis = "up"
+			if a.store.ping(ctx) != nil {
+				redis = "down"
+			}
+			cancel()
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok", "redis": redis})
+	})
+	mux.Handle("/", next)
+	return mux
+}
+
+// checkHealth asks the nixtrack that listens on addr for /healthz.
+func checkHealth(addr string) error {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return err
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "localhost" // it listens on all addresses
+	}
+	hc := &http.Client{Timeout: 5 * time.Second}
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet,
+		"http://"+net.JoinHostPort(host, port)+"/healthz", http.NoBody)
+	if err != nil {
+		return err
+	}
+	res, err := hc.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("HTTP %d", res.StatusCode)
+	}
+	return nil
+}
 
 // newApp takes the GitHub API base URL; empty means api.github.com.
 func newApp(token, ghBase string) (*App, error) {

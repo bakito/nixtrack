@@ -36,6 +36,7 @@ const (
 type store interface {
 	get(ctx context.Context, key string) ([]byte, error) // nil, nil when absent
 	set(ctx context.Context, key string, val []byte, ttl time.Duration) error
+	ping(ctx context.Context) error
 }
 
 // stored is what the store holds under a key: a value, or that there is none.

@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -360,5 +363,58 @@ func TestNoHistory(t *testing.T) {
 	a.sample(t.Context(), time.Now())
 	if s := a.status(t.Context(), "kubexporter"); s.QueueHistory != nil || s.Target == "" || len(s.Errors) != 0 {
 		t.Errorf("Redis down: %+v %v", s.QueueHistory, s.Errors)
+	}
+}
+
+// The probes are answered without a login, and a Redis that is down does not
+// make nixtrack unready.
+func TestProbes(t *testing.T) {
+	get := func(h http.Handler, path string) (int, string) {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, http.NoBody))
+		return w.Code, strings.TrimSpace(w.Body.String())
+	}
+	locked := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "login required", http.StatusUnauthorized)
+	})
+	a := fake(t, false)
+	h := secure(a.probes(locked))
+	if code, body := get(h, "/healthz"); code != http.StatusOK || body != "ok" {
+		t.Errorf("healthz: %d %q", code, body)
+	}
+	if code, body := get(h, "/readyz"); code != http.StatusOK || body != `{"redis":"off","status":"ok"}` {
+		t.Errorf("readyz without Redis: %d %q", code, body)
+	}
+	if code, _ := get(h, "/api/status"); code != http.StatusUnauthorized {
+		t.Errorf("the rest is not behind the login: %d", code)
+	}
+	if code, _ := get(h, "/healthz/x"); code != http.StatusUnauthorized {
+		t.Errorf("a path under a probe: %d", code)
+	}
+
+	mr := miniredis.RunT(t)
+	a = withRedis(t, mr)
+	h = a.probes(locked)
+	if code, body := get(h, "/readyz"); code != http.StatusOK || body != `{"redis":"up","status":"ok"}` {
+		t.Errorf("readyz with Redis: %d %q", code, body)
+	}
+	mr.Close()
+	if code, body := get(h, "/readyz"); code != http.StatusOK || body != `{"redis":"down","status":"ok"}` {
+		t.Errorf("readyz with Redis down: %d %q", code, body)
+	}
+}
+
+func TestCheckHealth(t *testing.T) {
+	srv := httptest.NewServer(fake(t, false).probes(http.NotFoundHandler()))
+	defer srv.Close()
+	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
+	for _, addr := range []string{"127.0.0.1:" + port, ":" + port} {
+		if err := checkHealth(addr); err != nil {
+			t.Errorf("%s: %v", addr, err)
+		}
+	}
+	srv.Close()
+	if checkHealth("127.0.0.1:"+port) == nil || checkHealth("nonsense") == nil {
+		t.Error("healthy with nothing listening")
 	}
 }

@@ -70,6 +70,27 @@ remote address, so behind a reverse proxy all visitors without a GitHub login
 share one allowance. The cache in memory holds at most 5000 entries, about 100
 packages; it is lost on a restart unless there is a [Redis cache](#redis-cache).
 
+## Health checks
+
+Both are answered without a login.
+
+| Path | |
+|---|---|
+| `/healthz` | 200 and `ok` while nixtrack serves requests: the liveness check |
+| `/readyz` | 200 and `{"redis":"off","status":"ok"}`: the readiness check. `redis` is `off`, `up` or `down` |
+
+A Redis that is down does not make nixtrack unready, as it works without it;
+`/readyz` only reports it.
+
+The image has no shell and no curl, so nixtrack can ask itself: `nixtrack
+-health` requests `/healthz` from the nixtrack listening on `-addr` (or
+`NIXTRACK_ADDR`) and exits with 0 or 1. In a compose file:
+
+    healthcheck:
+      test: ["CMD", "/ko-app/nixtrack", "-health"]
+      interval: 30s
+      timeout: 6s
+
 ## Configuration
 
 Everything is optional.
@@ -78,6 +99,7 @@ Everything is optional.
 |---|---|
 | `-addr`, `NIXTRACK_ADDR` | Listen address, default `127.0.0.1:8080`; the flag wins |
 | `-pkg` | Package shown when none is asked for |
+| `-health` | Do not serve: check a running nixtrack, see [Health checks](#health-checks) |
 | `GITHUB_TOKEN` | Token for the GitHub API, see [below](#login-with-github) |
 | `OIDC_*` | [Login (OIDC)](#login-oidc) |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GITHUB_REDIRECT_URL` | [Login with GitHub](#login-with-github) |
