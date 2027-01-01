@@ -222,7 +222,8 @@ func (g *ghLogin) wrap(next http.Handler) http.Handler {
 		_ = json.NewEncoder(w).Encode(struct {
 			Login    string `json:"login"`
 			Required bool   `json:"required,omitempty"`
-		}{login, g.required})
+			Admin    bool   `json:"admin,omitempty"` // may see the Redis statistics
+		}{login, g.required, login != "" && g.app.admins[strings.ToLower(login)]})
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		u := g.user(r)

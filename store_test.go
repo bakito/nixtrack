@@ -25,7 +25,7 @@ func withRedis(t *testing.T, mr *miniredis.Miniredis) *App {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = rs.c.Close() })
-	a.store, a.hist = rs, rs
+	a.store, a.hist, a.redis = rs, rs, rs
 	return a
 }
 
@@ -416,5 +416,83 @@ func TestCheckHealth(t *testing.T) {
 	srv.Close()
 	if checkHealth("127.0.0.1:"+port) == nil || checkHealth("nonsense") == nil {
 		t.Error("healthy with nothing listening")
+	}
+}
+
+// The statistics are for the GitHub logins named as admins; for everyone else
+// the path does not exist.
+func TestRedisStatsAccess(t *testing.T) {
+	t.Setenv("NIXTRACK_ADMINS", "Alice, bob carol")
+	mr := miniredis.RunT(t)
+	a := withRedis(t, mr)
+	a.admins = adminsFromEnv()
+	if len(a.admins) != 3 || !a.admins["alice"] || !a.admins["carol"] {
+		t.Fatalf("admins: %v", a.admins)
+	}
+	h := a.routes("")
+	get := func(login string) (int, string) {
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/redis", http.NoBody)
+		if login != "" {
+			r = r.WithContext(context.WithValue(r.Context(), ghUserKey{}, &ghUser{login: login}))
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code, w.Body.String()
+	}
+	for _, login := range []string{"", "mallory", "alic", "alice2"} {
+		if code, body := get(login); code != http.StatusNotFound || strings.Contains(body, "state") {
+			t.Errorf("%q: %d %s", login, code, body)
+		}
+	}
+	for _, login := range []string{"alice", "ALICE", "bob"} {
+		if code, body := get(login); code != http.StatusOK || !strings.Contains(body, `"state":"up"`) {
+			t.Errorf("%q: %d %s", login, code, body)
+		}
+	}
+	// Without the variable nobody is an admin, whatever the login.
+	a.admins = nil
+	if code, _ := get("alice"); code != http.StatusNotFound {
+		t.Errorf("no admins configured: %d", code)
+	}
+}
+
+func TestRedisStats(t *testing.T) {
+	if st := fake(t, false).redisStats(t.Context()); st.State != "off" || st.Packages == nil {
+		t.Errorf("without Redis: %+v", st)
+	}
+	mr := miniredis.RunT(t)
+	a := withRedis(t, mr)
+	ctx := t.Context()
+	for i := range 3 {
+		if _, err := memo(ctx, a, fmt.Sprint("k", i), time.Hour, func() (string, error) { return "v", nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := mr.Set("other", "not ours"); err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	for i, pkg := range []string{"old", "new"} {
+		if _, err := a.hist.seen(ctx, pkg, t0.Add(time.Duration(i)*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 2 {
+		if err := a.hist.record(ctx, t0.Add(time.Duration(i)*time.Hour), 10, map[string]int{"new": i + 1}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st := a.redisStats(ctx)
+	want := []TrackedPackage{{"new", t0.Add(time.Hour), 2}, {"old", t0, 0}}
+	if st.State != "up" || st.CacheKeys != 3 || st.Keys != 6 || !reflect.DeepEqual(st.Packages, want) {
+		t.Errorf("%+v", st)
+	}
+	a.storeFailed("test", errors.New("boom"))
+	if st := a.redisStats(ctx); st.State != "up" || !st.Paused {
+		t.Errorf("paused: %+v", st)
+	}
+	mr.Close()
+	if st := a.redisStats(ctx); st.State != "down" || st.Error == "" || st.Packages == nil {
+		t.Errorf("Redis down: %+v", st)
 	}
 }
