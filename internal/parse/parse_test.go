@@ -73,3 +73,31 @@ func TestLocate(t *testing.T) {
 		}
 	}
 }
+
+// The bot lists what a search by name finds: for go, PRs of other packages.
+func TestOpenPR(t *testing.T) {
+	const head = "Running nixpkgs-update (https://example) with UPDATE_INFO: go 1.27.4 -> 1.27.5 https://repology.org/project/go/versions\n" +
+		"attrpath: go\nNo auto update branch exists\nThere might already be an open PR for this update:\n"
+	entry := func(title string, n string) string {
+		return "- " + title + "\n  URL \"https://api.github.com/repos/NixOS/nixpkgs/issues/" + n + "\"\n"
+	}
+	for name, c := range map[string]struct {
+		list string
+		want int
+	}{
+		"others only":   {entry("wscreensavers: init at 1.2.3", "604684") + entry("lnd: 0.21.8-beta -> 0.22.0-beta", "604385"), 0},
+		"versioned":     {entry("zaparoo: 2.5.1 -> 2.23.0", "591525") + entry("go_1_27: 1.27.4 -> 1.27.5", "586269"), 586269},
+		"other version": {entry("go_1_26: 1.26.9 -> 1.26.10", "1"), 0},
+		"other package": {entry("gopls: 1.27.4 -> 1.27.5", "2") + entry("go-task: 1.27.4 -> 1.27.5", "3"), 0},
+		"exact":         {entry("gopls: 0.1 -> 0.2", "2") + entry("go: 1.27.3 -> 1.27.4", "4"), 4},
+		"several names": {entry("go_1_26, go_1_27: 1.27.4 -> 1.27.5", "5"), 5},
+		"backport":      {entry("[Backport release-26.05] go_1_27: 1.27.4 -> 1.27.5", "576376"), 576376},
+		"backport last": {entry("[Backport release-26.05] go_1_27: 1.27.4 -> 1.27.5", "6") + entry("go_1_27: 1.27.4 -> 1.27.5", "7"), 7},
+	} {
+		r := Run{}
+		Log(&r, head+c.list)
+		if r.PR != c.want || (r.PR == 0) != (r.Outcome == "skipped") || (r.PR != 0) != (r.Outcome == "waiting") {
+			t.Errorf("%s: %+v, want PR %d", name, r, c.want)
+		}
+	}
+}
