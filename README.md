@@ -63,10 +63,15 @@ the provider. Without a session, `/api/status` answers 401.
 
 ## Login with GitHub
 
-Optional, and separate from the OIDC login: it does not restrict access. It adds
-a "Log in with GitHub" link to the page. For someone who is logged in, nixtrack
-reads GitHub with that person's own token and rate limit instead of
-`GITHUB_TOKEN`, and GitHub data is cached for 3 minutes.
+Off unless `GITHUB_CLIENT_ID` is set. It adds a "Log in with GitHub" link to
+the page. For someone who is logged in, nixtrack reads GitHub with that person's
+own token and rate limit instead of `GITHUB_TOKEN`, and GitHub data is cached
+for 3 minutes.
+
+Without the OIDC login, the GitHub login is required: the page only shows the
+login link, and `/api/status` answers 401 until someone logs in. Any GitHub
+account can log in, so this keeps anonymous visitors out but does not limit
+access to particular people; use the OIDC login for that.
 
 Create an [OAuth app](https://github.com/settings/developers) with the callback
 URL below, then set:
@@ -80,11 +85,12 @@ URL below, then set:
 No scopes are requested, so the token can only read public data. It is stored
 nowhere but in an encrypted cookie in the user's browser, for 30 days. Fetched
 data stays in the cache shared by all visitors; it is all public. If GitHub
-stops accepting the token, the login ends and the server's own access is used
-again. Logging out removes the cookie; the authorization itself can be revoked
+stops accepting the token, the login ends; where the login is optional, the
+server's own access is used again. Logging out removes the cookie; the authorization itself can be revoked
 in the GitHub settings under Applications.
 
-With both logins configured, the OIDC login comes first.
+With both logins configured, the OIDC login comes first and is the one that
+is required; the GitHub login is then optional.
 
 nixtrack itself speaks plain HTTP. Put it behind a TLS-terminating proxy and use
 an `https://` redirect URL, which also marks the cookies `Secure`.

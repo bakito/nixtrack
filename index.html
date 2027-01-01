@@ -9,7 +9,7 @@ body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Red Hat Text"
 header{background:var(--top);color:#fff}
 h1,h2{line-height:1.1;margin:0;font-weight:700}h1{font-size:clamp(30px,5vw,48px);overflow-wrap:anywhere}h2{font-size:24px;margin-bottom:16px}
 a{color:inherit;text-underline-offset:3px}:focus-visible{outline:3px solid #ff5c9a;outline-offset:2px}
-form{display:flex;gap:8px;margin-bottom:28px;max-width:460px}
+form[hidden]{display:none}form{display:flex;gap:8px;margin-bottom:28px;max-width:460px}
 input,button{font:inherit;min-height:44px;border-radius:8px;border:1px solid #6d80b5;padding:0 14px}
 input{flex:1;background:#fff;color:#0b1f4b}button{background:#e0115f;border-color:#e0115f;color:#fff;font-weight:600;cursor:pointer}
 #gh{margin:0 0 12px;font-size:14px;text-align:right;color:#d4def8}#gh:empty{display:none}
@@ -52,12 +52,15 @@ let pkg=new URLSearchParams(location.search).get('pkg')||'',seq=0;
 const idle=()=>{document.title='Nixpkgs update tracker';$('h').textContent='Nixpkgs update tracker';$('sum').textContent='Enter a package name to see where it is in its update cycle.';$('st').replaceChildren();$('err').replaceChildren();$('m').hidden=true};
 const link=(x,u,t)=>{const a=document.createElement('a');a.href=u+'?rd='+encodeURIComponent(location.pathname+location.search);a.textContent=x;a.title=t;return a};
 // Only there when the server has GitHub login configured.
+// Resolves to true when tracking needs a GitHub login that is not there.
 async function who(){
- try{const r=await fetch('/api/user');if(!r.ok)return;const u=await r.json();
-  $('gh').replaceChildren(...(u.login?['GitHub: '+u.login+' · ',link('Log out','/auth/github/logout','Go back to the shared GitHub access of this server')]:[link('Log in with GitHub','/auth/github/login','GitHub data is then read with your own account and rate limit')]))}catch{}
+ try{const r=await fetch('/api/user');if(!r.ok)return false;const u=await r.json();
+  $('gh').replaceChildren(...(u.login?['GitHub: '+u.login+' · ',link('Log out','/auth/github/logout',u.required?'Tracking needs a login':'Go back to the shared GitHub access of this server')]:[link('Log in with GitHub','/auth/github/login','GitHub data is then read with your own account and rate limit')]));
+  $('f').hidden=!!u.required&&!u.login;return $('f').hidden}catch{return false}
 }
 async function load(){
- const n=++seq;let d;who();
+ const n=++seq;let d;
+ if(await who()){if(n===seq){idle();$('sum').textContent='Log in with GitHub to track a package.'}return}
  try{const r=await fetch('/api/status?pkg='+encodeURIComponent(pkg));if(r.status===401){location.reload();return}if(!r.ok)throw Error(await r.text());if(r.status===204){if(n===seq)idle();return}d=await r.json()}
  catch(e){if(n===seq){$('m').hidden=false;$('err').textContent='Could not load: '+e.message;if($('h').textContent==='Loading…')$('h').textContent='Could not load'}return}
  if(n!==seq)return;

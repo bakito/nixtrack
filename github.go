@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -58,6 +59,7 @@ type ghUser struct {
 	login string
 	gh    *github.Client
 	bad   atomic.Bool
+	must  bool                      // the login is required: there is no server access to fall back to
 	drop  func(http.ResponseWriter) // ends the login in the browser
 }
 
@@ -95,14 +97,17 @@ func (t watch401) RoundTrip(r *http.Request) (*http.Response, error) {
 	return res, err
 }
 
-// ghLogin is an optional login with GitHub. It does not restrict access: it
-// makes the GitHub API calls of a logged-in user with that user's own token
-// and rate limit. The token is kept in an encrypted cookie only.
+// ghLogin is a login with GitHub. It makes the GitHub API calls of a
+// logged-in user with that user's own token and rate limit. The token is kept
+// in an encrypted cookie only.
 type ghLogin struct {
 	app    *App
 	oauth  oauth2.Config
 	aead   cipher.AEAD
 	secure bool
+	// required closes the API to everyone who is not logged in. It is off
+	// when an OIDC login in front already does that.
+	required bool
 }
 
 type ghSession struct {
@@ -176,7 +181,7 @@ func (g *ghLogin) readCookie(r *http.Request, name string, v any) bool {
 }
 
 func (g *ghLogin) newUser(login, token string) (*ghUser, error) {
-	u := &ghUser{login: login, drop: func(w http.ResponseWriter) { g.setCookie(w, ghCookie, nil, 0) }}
+	u := &ghUser{login: login, must: g.required, drop: func(w http.ResponseWriter) { g.setCookie(w, ghCookie, nil, 0) }}
 	var err error
 	u.gh, err = github.NewClient(append(append([]github.ClientOptionsFunc{}, g.app.ghOpts...),
 		github.WithAuthToken(token), github.WithTransport(watch401{u}))...)
@@ -214,11 +219,20 @@ func (g *ghLogin) wrap(next http.Handler) http.Handler {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
-		_ = json.NewEncoder(w).Encode(map[string]string{"login": login})
+		_ = json.NewEncoder(w).Encode(struct {
+			Login    string `json:"login"`
+			Required bool   `json:"required,omitempty"`
+		}{login, g.required})
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if u := g.user(r); u != nil {
+		u := g.user(r)
+		if u != nil {
 			r = r.WithContext(context.WithValue(r.Context(), ghUserKey{}, u))
+		} else if g.required && strings.HasPrefix(r.URL.Path, "/api/") {
+			// The page itself stays open: it is where the login link is.
+			w.Header().Set("Cache-Control", "no-store")
+			http.Error(w, "login required", http.StatusUnauthorized)
+			return
 		}
 		next.ServeHTTP(w, r)
 	})

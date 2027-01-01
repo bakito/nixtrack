@@ -26,7 +26,7 @@ type hubSite struct {
 	auths   map[string]int
 }
 
-func newHubSite(t *testing.T) *hubSite {
+func newHubSite(t *testing.T, required ...bool) *hubSite {
 	t.Helper()
 	h := &hubSite{auths: map[string]int{}}
 	a := fakeWith(t, false, func(w http.ResponseWriter, r *http.Request) bool {
@@ -61,6 +61,7 @@ func newHubSite(t *testing.T) *hubSite {
 	if err != nil {
 		t.Fatal(err)
 	}
+	gl.required = len(required) > 0 && required[0]
 	h.app.Config.Handler = gl.wrap(a.routes(""))
 	jar, _ := cookiejar.New(nil)
 	h.c = &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -168,6 +169,38 @@ func TestGitHubTokenRevoked(t *testing.T) {
 	}
 	if _, body := h.get(t, "/api/user"); body != `{"login":""}` {
 		t.Fatalf("still logged in: %q", body)
+	}
+}
+
+// With the login required, the API is closed until someone logs in, and a
+// rejected token does not fall back to the server's own access.
+func TestGitHubLoginRequired(t *testing.T) {
+	h := newHubSite(t, true)
+	if code, body := h.get(t, "/api/user"); code != http.StatusOK || body != `{"login":"","required":true}` {
+		t.Fatalf("user before login: %d %q", code, body)
+	}
+	if code, _ := h.get(t, "/"); code != http.StatusOK {
+		t.Fatalf("page before login: %d", code)
+	}
+	if code, _ := h.get(t, "/api/status?pkg=kubexporter"); code != http.StatusUnauthorized {
+		t.Fatalf("status before login: %d", code)
+	}
+	if len(h.auths) != 0 {
+		t.Fatalf("API calls before login: %v", h.auths)
+	}
+	h.login(t)
+	if code, body := h.get(t, "/api/status?pkg=kubexporter"); code != http.StatusOK || !strings.Contains(body, `"errors":{}`) {
+		t.Fatalf("status after login: %d %s", code, body)
+	}
+	h.revoked.Store(true)
+	if code, _ := h.get(t, "/api/status?pkg=hello"); code != http.StatusUnauthorized {
+		t.Fatalf("status with a revoked token: %d", code)
+	}
+	if _, body := h.get(t, "/api/user"); body != `{"login":"","required":true}` {
+		t.Fatalf("still logged in: %q", body)
+	}
+	if code, _ := h.get(t, "/auth/github/logout"); code != http.StatusFound {
+		t.Fatalf("logout: %d", code)
 	}
 }
 

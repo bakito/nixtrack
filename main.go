@@ -470,18 +470,19 @@ func main() {
 		slog.Error("invalid GitHub login configuration", "err", err)
 		os.Exit(1)
 	}
+	oc, err := oidcFromEnv()
+	if err != nil {
+		slog.Error("invalid OIDC configuration", "err", err)
+		os.Exit(1)
+	}
 	if gc != nil {
 		gl, err := newGHLogin(a, gc, endpoints.GitHub)
 		if err != nil {
 			slog.Error("cannot set up GitHub login", "err", err)
 			os.Exit(1)
 		}
+		gl.required = oc == nil // with OIDC, that login is the gate
 		h = gl.wrap(h)
-	}
-	oc, err := oidcFromEnv()
-	if err != nil {
-		slog.Error("invalid OIDC configuration", "err", err)
-		os.Exit(1)
 	}
 	if oc != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -553,8 +554,13 @@ func (a *App) routes(def string) http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		s := a.status(r.Context(), pkg)
 		if u := userOf(r.Context()); u != nil && u.bad.Load() {
-			// GitHub rejected the user's token: end that login and answer with the server's own access.
+			// GitHub rejected the user's token: end that login. Where the login is
+			// optional, answer with the server's own access.
 			u.drop(w)
+			if u.must {
+				http.Error(w, "login required", http.StatusUnauthorized)
+				return
+			}
 			s = a.status(r.Context(), pkg)
 		}
 		if err := json.NewEncoder(w).Encode(s); err != nil {
