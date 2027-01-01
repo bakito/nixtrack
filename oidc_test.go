@@ -7,10 +7,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
+	"maps"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,6 +25,7 @@ import (
 type idp struct {
 	srv              *httptest.Server
 	challenge, nonce string
+	claims           map[string]any // added to the ID token
 }
 
 func newIDP(t *testing.T) *idp {
@@ -53,10 +57,12 @@ func newIDP(t *testing.T) *idp {
 			http.Error(w, `{"error":"invalid_grant"}`, http.StatusBadRequest)
 			return
 		}
-		claims, _ := json.Marshal(map[string]any{
+		all := map[string]any{
 			"iss": p.srv.URL, "aud": "nixtrack", "sub": "alice", "nonce": p.nonce,
 			"iat": time.Now().Unix(), "exp": time.Now().Add(time.Minute).Unix(),
-		})
+		}
+		maps.Copy(all, p.claims)
+		claims, _ := json.Marshal(all)
 		jws, err := signer.Sign(claims)
 		if err != nil {
 			t.Error(err)
@@ -74,6 +80,12 @@ func newIDP(t *testing.T) *idp {
 // that keeps cookies and does not follow redirects.
 func site(t *testing.T, p *idp) (*httptest.Server, *http.Client) {
 	t.Helper()
+	return siteOf(t, p, fake(t, false))
+}
+
+// siteOf is site for an app the test has set up itself.
+func siteOf(t *testing.T, p *idp, a *App) (*httptest.Server, *http.Client) {
+	t.Helper()
 	app := httptest.NewUnstartedServer(nil)
 	app.Start()
 	t.Cleanup(app.Close)
@@ -83,7 +95,7 @@ func site(t *testing.T, p *idp) (*httptest.Server, *http.Client) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	app.Config.Handler = au.wrap(fake(t, false).routes(""))
+	app.Config.Handler = au.wrap(a.routes(""))
 	jar, _ := cookiejar.New(nil)
 	return app, &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
@@ -203,5 +215,62 @@ func TestLocalPath(t *testing.T) {
 		if got := localPath(in); got != want {
 			t.Errorf("localPath(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// Someone named in NIXTRACK_ADMINS, by subject, user name or verified
+// address, gets the Redis statistics without a GitHub login; others do not.
+func TestOIDCAdmin(t *testing.T) {
+	for name, c := range map[string]struct {
+		admin  string
+		claims map[string]any
+		want   bool
+	}{
+		"nobody named":       {"", nil, false},
+		"someone else":       {"bob", nil, false},
+		"subject":            {"alice", nil, true},
+		"user name":          {"al", map[string]any{"preferred_username": "Al"}, true},
+		"verified address":   {"a@example.org", map[string]any{"email": "a@example.org", "email_verified": true}, true},
+		"verified as string": {"a@example.org", map[string]any{"email": "a@example.org", "email_verified": "true"}, true},
+		"unverified address": {"a@example.org", map[string]any{"email": "a@example.org"}, false},
+		"refuted address":    {"a@example.org", map[string]any{"email": "a@example.org", "email_verified": false}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := newIDP(t)
+			p.claims = c.claims
+			a := fake(t, false)
+			a.admins = map[string]bool{}
+			if c.admin != "" {
+				a.admins[c.admin] = true
+			}
+			app, cl := siteOf(t, p, a)
+			q := start(t, p, app, cl)
+			if code, _ := visit(t, cl, app.URL+callbackPath+"?code=good&state="+q.Get("state")); code != http.StatusFound {
+				t.Fatalf("callback: %d", code)
+			}
+			body := func(path string) (int, string) {
+				req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, app.URL+path, http.NoBody)
+				res, err := cl.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer res.Body.Close()
+				b, _ := io.ReadAll(res.Body)
+				return res.StatusCode, strings.TrimSpace(string(b))
+			}
+			wantUser, wantUserCode, wantRedis := `{"login":""}`, http.StatusOK, http.StatusNotFound
+			if c.want {
+				wantUser, wantRedis = `{"login":"","admin":true}`, http.StatusOK
+			}
+			if c.admin == "" { // the view is off: the page is not told anything
+				wantUserCode = http.StatusNotFound
+			}
+			if code, b := body("/api/user"); code != wantUserCode || (code == http.StatusOK && b != wantUser) {
+				t.Fatalf("user: %d %q", code, b)
+			}
+			if code, _ := body("/api/redis"); code != wantRedis {
+				t.Fatalf("statistics: got %d, want %d", code, wantRedis)
+			}
+		})
 	}
 }

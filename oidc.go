@@ -66,10 +66,17 @@ type auth struct {
 	secure   bool
 }
 
+// session is what the cookie keeps of a login. Name and Email are there for
+// NIXTRACK_ADMINS, and only when the provider sent them.
 type session struct {
-	Sub string `json:"sub"`
-	Exp int64  `json:"exp"`
+	Sub   string `json:"sub"`
+	Name  string `json:"name,omitempty"`  // preferred_username
+	Email string `json:"email,omitempty"` // only a verified one
+	Exp   int64  `json:"exp"`
 }
+
+// oidcKey is the context key of the session of a request.
+type oidcKey struct{}
 
 type flow struct {
 	State    string `json:"state"`
@@ -182,7 +189,7 @@ func (a *auth) wrap(next http.Handler) http.Handler {
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		var s session
 		if a.readCookie(r, sessionCookie, &s) && time.Now().Unix() < s.Exp {
-			next.ServeHTTP(w, r)
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), oidcKey{}, &s)))
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
@@ -224,33 +231,48 @@ func (a *auth) callback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "The identity provider refused the login: "+e, http.StatusForbidden)
 		return
 	}
-	sub, err := a.exchange(r.Context(), q.Get("code"), &f)
+	s, err := a.exchange(r.Context(), q.Get("code"), &f)
 	if err != nil {
 		slog.Warn("login failed", "err", err)
 		http.Error(w, "Login failed. Open / to try again.", http.StatusForbidden)
 		return
 	}
-	slog.Info("login", "sub", sub)
-	a.setCookie(w, sessionCookie, session{Sub: sub, Exp: time.Now().Add(sessionTTL).Unix()}, sessionTTL)
+	slog.Info("login", "sub", s.Sub)
+	s.Exp = time.Now().Add(sessionTTL).Unix()
+	a.setCookie(w, sessionCookie, s, sessionTTL)
 	http.Redirect(w, r, localPath(f.Return), http.StatusFound)
 }
 
-// exchange trades the code for an ID token, verifies it and returns its subject.
-func (a *auth) exchange(ctx context.Context, code string, f *flow) (string, error) {
+// exchange trades the code for an ID token, verifies it and returns who it
+// names, without an expiry.
+func (a *auth) exchange(ctx context.Context, code string, f *flow) (*session, error) {
 	tok, err := a.oauth.Exchange(oidc.ClientContext(ctx, a.http), code, oauth2.VerifierOption(f.Verifier))
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	raw, ok := tok.Extra("id_token").(string)
 	if !ok || raw == "" {
-		return "", errors.New("the token response has no id_token")
+		return nil, errors.New("the token response has no id_token")
 	}
 	id, err := a.verifier.Verify(oidc.ClientContext(ctx, a.http), raw)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if subtle.ConstantTimeCompare([]byte(id.Nonce), []byte(f.Nonce)) != 1 {
-		return "", errors.New("the id_token nonce does not match")
+		return nil, errors.New("the id_token nonce does not match")
 	}
-	return id.Subject, nil
+	var c struct {
+		Name     string `json:"preferred_username"`
+		Email    string `json:"email"`
+		Verified any    `json:"email_verified"` // some providers send it as a string
+	}
+	if err := id.Claims(&c); err != nil {
+		return nil, err
+	}
+	s := &session{Sub: id.Subject, Name: c.Name}
+	// An address nobody checked could be anyone's: it must not make an admin.
+	if v, ok := c.Verified.(bool); (ok && v) || c.Verified == "true" {
+		s.Email = c.Email
+	}
+	return s, nil
 }

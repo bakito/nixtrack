@@ -75,11 +75,12 @@ const page=(x,u,t)=>{const a=document.createElement('a');a.href=u;a.textContent=
 const idle=()=>{document.title='Nixpkgs update tracker';$('h').textContent='Nixpkgs update tracker';$('sum').textContent='Enter a package name to see where it is in its update cycle.';$('st').replaceChildren();$('err').replaceChildren();$('m').hidden=true;qh=[]};
 const link=(x,u,t)=>{const a=document.createElement('a');a.href=u+'?rd='+encodeURIComponent(location.pathname+location.search);a.textContent=x;a.title=t;return a};
 const mark=()=>{const t=document.createElement('template');t.innerHTML='<svg aria-hidden="true"><use href="#mark"/></svg>';return t.content.firstChild};
-// Only there when the server has GitHub login configured.
+// Only there when the server has the GitHub login or admins of the OIDC login.
 // Resolves to true when tracking needs a GitHub login that is not there.
 async function who(){
  try{const r=await fetch('/api/user');if(!r.ok)return false;const u=await r.json();
   admin=!!u.admin;
+  if(!u.github){$('gh').replaceChildren(...(u.admin?[page('Redis','?view=redis','Statistics of the Redis of this server')]:[]));return false}
   $('gh').replaceChildren(mark(),...(u.admin?[page('Redis','?view=redis','Statistics of the Redis of this server'),' · ']:[]),...(u.login?[u.login+' · ',link('Log out','/auth/github/logout',u.required?'Tracking needs a login':'Go back to the shared GitHub access of this server')]:[link('Log in with GitHub','/auth/github/login','GitHub data is then read with your own account and rate limit')]));
   $('f').hidden=!!u.required&&!u.login;return $('f').hidden}catch{return false}
 }
@@ -128,7 +129,7 @@ async function redis(n){
  document.title='Redis · nixtrack';$('h').textContent='Redis';$('st').replaceChildren();$('err').replaceChildren();
  $('sum').textContent='The cache and the queue history of this server.';
  let d;
- try{const r=await fetch('/api/redis');if(n!==seq)return;if(!r.ok)throw Error(r.status===404?'This view is only for the logins named in NIXTRACK_ADMINS.':await r.text());d=await r.json()}
+ try{const r=await fetch('/api/redis');if(n!==seq)return;if(!r.ok)throw Error(r.status===404?'This view is only for the admins of this server.':await r.text());d=await r.json()}
  catch(e){if(n===seq){$('m').hidden=false;$('m').className='redis';$('rv').replaceChildren(el('p','b',e.message));$('rp').replaceChildren(el('p','m','Not available'));$('ra').textContent=''}return}
  if(n!==seq)return;
  $('m').hidden=false;$('m').className='redis';

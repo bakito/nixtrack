@@ -409,3 +409,42 @@ func TestRunningLog(t *testing.T) {
 		t.Fatalf("outcome %q", r.Outcome)
 	}
 }
+
+// With -open-admin, a server without a login shows the statistics to everyone.
+func TestOpenAdmin(t *testing.T) {
+	a := fake(t, false)
+	get := func(path string) (int, string) {
+		w := httptest.NewRecorder()
+		a.routes("").ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, http.NoBody))
+		return w.Code, strings.TrimSpace(w.Body.String())
+	}
+	for _, p := range []string{"/api/user", "/api/redis"} {
+		if code, _ := get(p); code != http.StatusNotFound {
+			t.Fatalf("%s without admins: %d", p, code)
+		}
+	}
+	a.openAdmin = true
+	if code, body := get("/api/user"); code != http.StatusOK || body != `{"login":"","admin":true}` {
+		t.Fatalf("user: %d %q", code, body)
+	}
+	if code, body := get("/api/redis"); code != http.StatusOK || !strings.Contains(body, `"state":"off"`) {
+		t.Fatalf("statistics: %d %s", code, body)
+	}
+}
+
+func TestCheckAdmins(t *testing.T) {
+	for _, c := range []struct{ named, open, login, ok bool }{
+		{false, false, false, true},
+		{false, false, true, true},
+		{true, false, true, true},
+		{false, true, false, true},
+		{true, false, false, false}, // names need a login
+		{false, true, true, false},  // open excludes a login
+		{true, true, false, false},  // open excludes names
+		{true, true, true, false},
+	} {
+		if err := checkAdmins(c.named, c.open, c.login); (err == nil) != c.ok {
+			t.Errorf("named %v, open %v, login %v: %v", c.named, c.open, c.login, err)
+		}
+	}
+}

@@ -104,7 +104,8 @@ Everything is optional.
 | `OIDC_*` | [Login (OIDC)](#login-oidc) |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GITHUB_REDIRECT_URL` | [Login with GitHub](#login-with-github) |
 | `NIXTRACK_REDIS_URL` | [Redis cache](#redis-cache) and [queue history](#queue-history) |
-| `NIXTRACK_ADMINS` | GitHub logins that may see the [Redis statistics](#statistics-view) |
+| `NIXTRACK_ADMINS` | Who may see the [Redis statistics](#statistics-view) |
+| `-open-admin`, `NIXTRACK_OPEN_ADMIN=true` | Without a login: show the [Redis statistics](#statistics-view) to everyone |
 
 ## Login (OIDC)
 
@@ -245,14 +246,34 @@ matters:
 
 ### Statistics view
 
-Off unless `NIXTRACK_ADMINS` is set: GitHub logins, separated by commas or
-spaces. It needs the [login with GitHub](#login-with-github), as that is where
-the names come from; nixtrack does not start with admins and without it.
+Off unless `NIXTRACK_ADMINS` is set (or `-open-admin`, see below): names of people, separated by commas or
+spaces. It needs the [OIDC login](#login-oidc) or the
+[login with GitHub](#login-with-github), as that is where the names come from;
+nixtrack does not start with admins and without a login.
 
-    -e NIXTRACK_ADMINS=alice,bob
+    -e NIXTRACK_ADMINS=alice,bob@example.org
 
-Someone who is logged in with one of these names gets a "Redis" link at the
-top of the page. The view, also at `/?view=redis`, shows:
+A name makes an admin of
+
+- the GitHub login with that name, and
+- the OIDC user whose ID token has it as `sub`, `preferred_username` or
+  `email`. The address only counts when the provider says it is verified
+  (`email_verified`), and the provider only sends the last two with the
+  matching scopes: `OIDC_SCOPES="profile email"`.
+
+With both logins configured, each name counts for both, so `alice` is the
+GitHub account alice and also the OIDC user alice. Where these could be
+different people, or where people can change their own user name at the
+provider, name OIDC users by `sub` or address instead.
+
+A server without a login has nobody to name. There, `-open-admin` (or
+`NIXTRACK_OPEN_ADMIN=true`) shows the statistics to everyone who can reach the
+server, so use it only where that is people you trust. It excludes the rest:
+nixtrack does not start with `-open-admin` and a login, or with `-open-admin`
+and `NIXTRACK_ADMINS`.
+
+An admin gets a "Redis" link at the top of the page. The view, also at
+`/?view=redis`, shows:
 
 - whether the Redis answers, its version, uptime and clients,
 - memory in use, the limit and what happens when it is full,
@@ -264,9 +285,10 @@ top of the page. The view, also at `/?view=redis`, shows:
 
 The data is at `/api/redis`. For everyone else, logged in or not, that path
 answers 404 and there is no link. Names are compared without regard to case.
-The name is the one GitHub gave when the person logged in, kept in the
-encrypted cookie for up to 30 days; taking a name out of `NIXTRACK_ADMINS`
-works at the next start.
+They are the ones the login gave, kept in its cookie: up to 30 days for GitHub,
+12 hours for OIDC. Someone named by OIDC user name or address may have to log
+in again, as sessions from before this version only know the `sub`. Taking a
+name out of `NIXTRACK_ADMINS` works at the next start.
 
 ## Release
 

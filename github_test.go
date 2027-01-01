@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -111,11 +112,11 @@ func (h *hubSite) login(t *testing.T) string {
 
 func TestGitHubLogin(t *testing.T) {
 	h := newHubSite(t)
-	if code, body := h.get(t, "/api/user"); code != http.StatusOK || body != `{"login":""}` {
+	if code, body := h.get(t, "/api/user"); code != http.StatusOK || body != `{"login":"","github":true}` {
 		t.Fatalf("user before login: %d %q", code, body)
 	}
 	cb := h.login(t)
-	if _, body := h.get(t, "/api/user"); body != `{"login":"alice"}` {
+	if _, body := h.get(t, "/api/user"); body != `{"login":"alice","github":true}` {
 		t.Fatalf("user after login: %q", body)
 	}
 	if code, body := h.get(t, "/api/status?pkg=kubexporter"); code != http.StatusOK || !strings.Contains(body, `"errors":{}`) {
@@ -131,7 +132,7 @@ func TestGitHubLogin(t *testing.T) {
 	if code, loc := h.get(t, "/auth/github/logout?rd=//evil.example"); code != http.StatusFound || loc != "/" {
 		t.Fatalf("logout: %d %q", code, loc)
 	}
-	if _, body := h.get(t, "/api/user"); body != `{"login":""}` {
+	if _, body := h.get(t, "/api/user"); body != `{"login":"","github":true}` {
 		t.Fatalf("user after logout: %q", body)
 	}
 }
@@ -151,7 +152,7 @@ func TestGitHubLoginRejected(t *testing.T) {
 		if code, _ := h.get(t, ghCallback+"?"+c.query); code != c.want {
 			t.Errorf("%s: got %d, want %d", name, code, c.want)
 		}
-		if _, body := h.get(t, "/api/user"); body != `{"login":""}` {
+		if _, body := h.get(t, "/api/user"); body != `{"login":"","github":true}` {
 			t.Errorf("%s: logged in: %q", name, body)
 		}
 	}
@@ -169,7 +170,7 @@ func TestGitHubTokenRevoked(t *testing.T) {
 	if h.auths[""] == 0 || h.auths["Bearer usertok"] != 0 {
 		t.Fatalf("API calls: %v", h.auths)
 	}
-	if _, body := h.get(t, "/api/user"); body != `{"login":""}` {
+	if _, body := h.get(t, "/api/user"); body != `{"login":"","github":true}` {
 		t.Fatalf("still logged in: %q", body)
 	}
 }
@@ -178,7 +179,7 @@ func TestGitHubTokenRevoked(t *testing.T) {
 // rejected token does not fall back to the server's own access.
 func TestGitHubLoginRequired(t *testing.T) {
 	h := newHubSite(t, true)
-	if code, body := h.get(t, "/api/user"); code != http.StatusOK || body != `{"login":"","required":true}` {
+	if code, body := h.get(t, "/api/user"); code != http.StatusOK || body != `{"login":"","github":true,"required":true}` {
 		t.Fatalf("user before login: %d %q", code, body)
 	}
 	if code, _ := h.get(t, "/"); code != http.StatusOK {
@@ -198,7 +199,7 @@ func TestGitHubLoginRequired(t *testing.T) {
 	if code, _ := h.get(t, "/api/status?pkg=hello"); code != http.StatusUnauthorized {
 		t.Fatalf("status with a revoked token: %d", code)
 	}
-	if _, body := h.get(t, "/api/user"); body != `{"login":"","required":true}` {
+	if _, body := h.get(t, "/api/user"); body != `{"login":"","github":true,"required":true}` {
 		t.Fatalf("still logged in: %q", body)
 	}
 	if code, _ := h.get(t, "/auth/github/logout"); code != http.StatusFound {
@@ -211,7 +212,7 @@ func TestGitHubCookieForged(t *testing.T) {
 	u, _ := url.Parse(h.app.URL)
 	for _, v := range []string{"", "AAAA", strings.Repeat("A", 80)} {
 		h.c.Jar.SetCookies(u, []*http.Cookie{{Name: ghCookie, Value: v, Path: "/"}})
-		if _, body := h.get(t, "/api/user"); body != `{"login":""}` {
+		if _, body := h.get(t, "/api/user"); body != `{"login":"","github":true}` {
 			t.Fatalf("forged cookie %q: %q", v, body)
 		}
 	}
@@ -222,14 +223,14 @@ func TestGitHubCookieForged(t *testing.T) {
 func TestGitHubAdmin(t *testing.T) {
 	h := newHubSite(t)
 	h.login(t)
-	if _, body := h.get(t, "/api/user"); body != `{"login":"alice"}` {
+	if _, body := h.get(t, "/api/user"); body != `{"login":"alice","github":true}` {
 		t.Fatalf("not an admin: %q", body)
 	}
 	if code, _ := h.get(t, "/api/redis"); code != http.StatusNotFound {
 		t.Fatalf("statistics for someone who is not an admin: %d", code)
 	}
 	h.nix.admins = map[string]bool{"alice": true}
-	if _, body := h.get(t, "/api/user"); body != `{"login":"alice","admin":true}` {
+	if _, body := h.get(t, "/api/user"); body != `{"login":"alice","github":true,"admin":true}` {
 		t.Fatalf("admin: %q", body)
 	}
 	if code, body := h.get(t, "/api/redis"); code != http.StatusOK || !strings.Contains(body, `"state":"off"`) {
@@ -238,5 +239,22 @@ func TestGitHubAdmin(t *testing.T) {
 	h.get(t, "/auth/github/logout")
 	if code, _ := h.get(t, "/api/redis"); code != http.StatusNotFound {
 		t.Fatalf("statistics after logout: %d", code)
+	}
+}
+
+// With both logins, an admin of the OIDC login is one without a GitHub login.
+func TestGitHubWithOIDCAdmin(t *testing.T) {
+	h := newHubSite(t)
+	h.nix.admins = map[string]bool{"alice@example.org": true}
+	inner := h.app.Config.Handler
+	h.app.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s := &session{Sub: "1", Email: "Alice@example.org"}
+		inner.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), oidcKey{}, s)))
+	})
+	if _, body := h.get(t, "/api/user"); body != `{"login":"","github":true,"admin":true}` {
+		t.Fatalf("user: %q", body)
+	}
+	if code, _ := h.get(t, "/api/redis"); code != http.StatusOK {
+		t.Fatalf("statistics: %d", code)
 	}
 }

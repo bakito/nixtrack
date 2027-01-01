@@ -65,7 +65,8 @@ type App struct {
 	storeDown   atomic.Int64    // UnixNano until which the store is left alone after a failure
 	hist        history         // queue positions over time; nil without Redis
 	redis       *redisStore     // for the statistics view; nil without Redis
-	admins      map[string]bool // GitHub logins, in lower case, that may see the statistics
+	admins      map[string]bool // names of either login, in lower case, that may see the statistics
+	openAdmin   bool            // without a login: everyone may see the statistics
 	sem         chan struct{}
 	limit       *limiter
 }
@@ -545,6 +546,8 @@ func main() {
 	addr := flag.String("addr", defAddr, "listen address; the default can be set with NIXTRACK_ADDR")
 	pkg := flag.String("pkg", "", "default package (optional)")
 	health := flag.Bool("health", false, "ask the nixtrack listening on -addr whether it is healthy, and exit with 0 or 1")
+	openAdmin := flag.Bool("open-admin", os.Getenv("NIXTRACK_OPEN_ADMIN") == "true",
+		"without a login: show the Redis statistics to everyone; the default can be set with NIXTRACK_OPEN_ADMIN=true")
 	flag.Parse()
 	if *health {
 		// For a container healthcheck: the image has no shell and no curl.
@@ -577,9 +580,10 @@ func main() {
 		}
 		cancel()
 	}
-	a.admins = adminsFromEnv()
-	if len(a.admins) > 0 && os.Getenv("GITHUB_CLIENT_ID") == "" {
-		slog.Error("NIXTRACK_ADMINS names GitHub logins, so it needs the GitHub login (GITHUB_CLIENT_ID)")
+	a.admins, a.openAdmin = adminsFromEnv(), *openAdmin
+	hasLogin := os.Getenv("GITHUB_CLIENT_ID") != "" || os.Getenv("OIDC_ISSUER") != ""
+	if err := checkAdmins(len(a.admins) > 0, a.openAdmin, hasLogin); err != nil {
+		slog.Error("invalid admin configuration", "err", err)
 		os.Exit(1)
 	}
 	h := a.routes(*pkg)
@@ -621,7 +625,7 @@ func main() {
 		go a.sampleLoop(context.Background())
 	}
 	slog.Info("nixtrack listening", "url", "http://"+*addr, "defaultPackage", *pkg, "githubToken", a.hasToken,
-		"oidc", oc != nil, "githubLogin", gc != nil, "redis", rs != nil, "admins", len(a.admins))
+		"oidc", oc != nil, "githubLogin", gc != nil, "redis", rs != nil, "admins", len(a.admins), "openAdmin", a.openAdmin)
 	srv := &http.Server{
 		Addr: *addr, Handler: secure(a.probes(h)), MaxHeaderBytes: 64 << 10,
 		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 15 * time.Second,
@@ -664,8 +668,9 @@ func (a *App) probes(next http.Handler) http.Handler {
 	return mux
 }
 
-// adminsFromEnv reads NIXTRACK_ADMINS: GitHub logins, separated by commas or
-// spaces. GitHub logins do not differ by case.
+// adminsFromEnv reads NIXTRACK_ADMINS: names separated by commas or spaces,
+// kept in lower case. A name counts for both logins: as a GitHub login, and
+// as a subject, user name or verified address of the OIDC login.
 func adminsFromEnv() map[string]bool {
 	m := map[string]bool{}
 	for _, n := range strings.FieldsFunc(os.Getenv("NIXTRACK_ADMINS"), func(r rune) bool { return r == ',' || r == ' ' }) {
@@ -674,12 +679,66 @@ func adminsFromEnv() map[string]bool {
 	return m
 }
 
-// isAdmin reports whether the request comes from a GitHub login that is
-// named in NIXTRACK_ADMINS. The login is the one GitHub gave at the login;
-// it is read from the encrypted cookie.
+// checkAdmins keeps the two ways to the statistics apart: named admins need
+// a login, and the statistics for everyone are only for a server without one.
+func checkAdmins(named, open, login bool) error {
+	switch {
+	case open && named:
+		return errors.New("-open-admin and NIXTRACK_ADMINS exclude each other")
+	case open && login:
+		return errors.New(
+			"-open-admin is for a server without a login; with OIDC_ISSUER or GITHUB_CLIENT_ID, use NIXTRACK_ADMINS",
+		)
+	case named && !login:
+		return errors.New("NIXTRACK_ADMINS names users of a login, so it needs one: OIDC_ISSUER or GITHUB_CLIENT_ID")
+	}
+	return nil
+}
+
+// ghAdmin reports whether a GitHub login is named in NIXTRACK_ADMINS.
+func (a *App) ghAdmin(login string) bool {
+	return login != "" && a.admins[strings.ToLower(login)]
+}
+
+// oidcAdmin reports whether the OIDC session of the request belongs to
+// someone named in NIXTRACK_ADMINS.
+func (a *App) oidcAdmin(ctx context.Context) bool {
+	s, ok := ctx.Value(oidcKey{}).(*session)
+	if !ok {
+		return false
+	}
+	for _, n := range []string{s.Sub, s.Name, s.Email} {
+		if n != "" && a.admins[strings.ToLower(n)] {
+			return true
+		}
+	}
+	return false
+}
+
+// isAdmin reports whether the request comes from an admin of either login.
+// The names are the ones the login gave; they are read from its cookie.
+// With -open-admin, which excludes a login, everyone is one.
 func (a *App) isAdmin(ctx context.Context) bool {
-	u := userOf(ctx)
-	return u != nil && u.login != "" && a.admins[strings.ToLower(u.login)]
+	if a.openAdmin {
+		return true
+	}
+	if u := userOf(ctx); u != nil && a.ghAdmin(u.login) {
+		return true
+	}
+	return a.oidcAdmin(ctx)
+}
+
+// writeUser answers /api/user: what the page shows about the visitor. login
+// is the GitHub login, empty when there is none.
+func (a *App) writeUser(w http.ResponseWriter, r *http.Request, login string, hasGH, required bool) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(struct {
+		Login    string `json:"login"`
+		GitHub   bool   `json:"github,omitempty"` // the GitHub login is configured
+		Required bool   `json:"required,omitempty"`
+		Admin    bool   `json:"admin,omitempty"` // may see the Redis statistics
+	}{login, hasGH, required, a.openAdmin || a.ghAdmin(login) || a.oidcAdmin(r.Context())})
 }
 
 // checkHealth asks the nixtrack that listens on addr for /healthz.
@@ -752,8 +811,17 @@ func (a *App) routes(def string) http.Handler {
 		w.Header().Set("Cache-Control", "public, max-age=86400")
 		http.ServeFileFS(w, r, staticFS, "static/favicon.ico")
 	})
-	// Statistics of the Redis, for the logins named in NIXTRACK_ADMINS. For
-	// everyone else the path does not exist.
+	// Without the GitHub login, whose handler comes before this one, the page
+	// only needs to know whether to link the statistics.
+	mux.HandleFunc("GET /api/user", func(w http.ResponseWriter, r *http.Request) {
+		if len(a.admins) == 0 && !a.openAdmin {
+			http.NotFound(w, r)
+			return
+		}
+		a.writeUser(w, r, "", false, false)
+	})
+	// Statistics of the Redis, for the admins of either login. For everyone
+	// else the path does not exist.
 	mux.HandleFunc("GET /api/redis", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if !a.isAdmin(r.Context()) {
