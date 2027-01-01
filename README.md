@@ -199,6 +199,8 @@ latest; a "not found" expires after a minute. All keys start with `nixtrack:v1:`
 | `nixtrack:v1:hist:seen` | Packages of the queue history, by when they were last opened |
 | `nixtrack:v1:hist:queue:<package>` | Queue positions of one package |
 | `nixtrack:v1:hist:slot:<hour>` | Which replica writes the queue history in that hour; expires after two hours |
+| `nixtrack:v1:users:seen` | Logged-in users, by when they last searched; see [Searches of logged-in users](#searches-of-logged-in-users) |
+| `nixtrack:v1:users:pkgs:<login>:<user>` | Packages one user searched, by when |
 
 What to know with several replicas:
 
@@ -244,6 +246,24 @@ matters:
   It also needs persistence (RDB or AOF), or it is lost when the Redis
   restarts. Unlike the cache, it cannot be fetched again.
 
+### Searches of logged-in users
+
+With a Redis and a login, nixtrack also records who searched which package:
+for each logged-in user, the packages they opened and when they last did. It
+covers both logins:
+
+- the [login with GitHub](#login-with-github), by GitHub login, and
+- the [OIDC login](#login-oidc), by `preferred_username`, else by verified
+  `email`, else by `sub`. The first two are only there with the matching
+  scopes: `OIDC_SCOPES="profile email"`.
+
+Someone who is logged in with both is recorded under both. Only names that
+are a package are recorded, and nothing is recorded for visitors without a
+login. A user and a search are dropped 90 days after the last one; at most 500
+users and 100 packages per user are kept. The admins see the list in the
+[statistics view](#statistics-view); tell the people who use your server that
+their searches are recorded.
+
 ### Statistics view
 
 Off unless `NIXTRACK_ADMINS` is set (or `-open-admin`, see below): names of people, separated by commas or
@@ -281,7 +301,9 @@ An admin gets a "Redis" link at the top of the page. The view, also at
 - lookups found and not found, keys expired and evicted,
 - the last save to disk,
 - the packages of the queue history, with when they were last opened and how
-  many positions are stored.
+  many positions are stored,
+- the [logged-in users](#searches-of-logged-in-users), with the packages each
+  of them searched.
 
 The data is at `/api/redis`. For everyone else, logged in or not, that path
 answers 404 and there is no link. Names are compared without regard to case.
