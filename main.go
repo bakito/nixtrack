@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/go-github/v94/github"
@@ -59,15 +60,30 @@ type App struct {
 	apiTTL      time.Duration
 	mu          sync.Mutex
 	cache       map[string]*entry
+	store       store        // shared cache behind the one in memory; nil without Redis
+	storeDown   atomic.Int64 // UnixNano until which the store is left alone after a failure
+	hist        history      // queue positions over time; nil without Redis
 	sem         chan struct{}
 	limit       *limiter
 }
 
 var errNotFound = errors.New("not found")
 
+// The queue page is written every 15 minutes.
+const (
+	queuePath = "/~supervisor/queue.html"
+	queueTTL  = 15 * time.Minute
+)
+
+// errTTL is the longest a failed fetch is cached, whatever the ttl asked for.
+const errTTL = time.Minute
+
 // memo runs fn and caches its result under key for ttl. When a refresh fails,
 // the last good value is served; its age is not hidden, as callers show fetch
 // errors only when there is nothing to show. fn must not call memo itself.
+//
+// With a shared store, a value another replica fetched is used as long as it
+// is fresh, and results are written there for the others.
 func memo[T any](ctx context.Context, a *App, key string, ttl time.Duration, fn func() (T, error)) (T, error) {
 	var zero T
 	a.mu.Lock()
@@ -82,15 +98,38 @@ func memo[T any](ctx context.Context, a *App, key string, ttl time.Duration, fn 
 	a.mu.Unlock()
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	full := ttl
 	if !e.at.IsZero() {
 		if e.err != nil {
-			ttl = min(ttl, time.Minute)
+			ttl = min(ttl, errTTL)
 		}
 		if time.Since(e.at) < ttl {
 			if v, ok := e.val.(T); ok {
 				return v, nil
 			}
 			return zero, e.err
+		}
+	}
+	if s := a.load(ctx, key); s != nil {
+		age := time.Since(s.At)
+		var v T
+		switch {
+		case s.NotFound:
+			if age < min(full, errTTL) {
+				e.at, e.ttl, e.err, e.val = s.At, full, errNotFound, nil
+				return zero, errNotFound
+			}
+		case json.Unmarshal(s.Val, &v) != nil:
+			slog.Warn("unreadable value in the shared cache", "key", key)
+		case age < full:
+			e.at, e.ttl, e.err, e.val = s.At, full, nil, v
+			return v, nil
+		default:
+			// Stale: kept to be served if the fetch below fails, unless this
+			// process has a newer value of its own.
+			if _, ok := e.val.(T); !ok || s.At.After(e.at) {
+				e.val = v
+			}
 		}
 	}
 	select {
@@ -114,10 +153,12 @@ func memo[T any](ctx context.Context, a *App, key string, ttl time.Duration, fn 
 	e.at, e.ttl, e.err = time.Now(), ttl, err
 	if err == nil {
 		e.val = v
+		a.save(ctx, key, full, v, false)
 		return v, nil
 	}
 	if errors.Is(err, errNotFound) {
 		e.val = nil
+		a.save(ctx, key, full, nil, true)
 	} else if old, ok := e.val.(T); ok {
 		slog.Warn("serving stale response", "key", key, "err", err)
 		return old, nil
@@ -229,19 +270,21 @@ type Stage struct {
 	URL    string `json:"url,omitempty"`
 }
 type Status struct {
-	Package  string            `json:"package"`
-	Target   string            `json:"target"`
-	Master   string            `json:"master"`
-	Checked  time.Time         `json:"checked"`
-	NextRun  *time.Time        `json:"nextRun,omitempty"`
-	Stages   []Stage           `json:"stages"`
-	Release  *Release          `json:"release,omitempty"`
-	Queue    *Queue            `json:"queue,omitempty"`
-	Runs     []Run             `json:"runs"`
-	PRs      []PR              `json:"prs"`
-	Channels []Channel         `json:"channels"`
-	Builds   []Build           `json:"builds"`
-	Errors   map[string]string `json:"errors"`
+	Package string     `json:"package"`
+	Target  string     `json:"target"`
+	Master  string     `json:"master"`
+	Checked time.Time  `json:"checked"`
+	NextRun *time.Time `json:"nextRun,omitempty"`
+	Stages  []Stage    `json:"stages"`
+	Release *Release   `json:"release,omitempty"`
+	Queue   *Queue     `json:"queue,omitempty"`
+	// QueueHistory is there only with a Redis, oldest first.
+	QueueHistory []QueuePoint      `json:"queueHistory,omitempty"`
+	Runs         []Run             `json:"runs"`
+	PRs          []PR              `json:"prs"`
+	Channels     []Channel         `json:"channels"`
+	Builds       []Build           `json:"builds"`
+	Errors       map[string]string `json:"errors"`
 }
 
 var stableRe = regexp.MustCompile(`^refs/heads/nixos-(\d\d\.\d\d)$`)
@@ -288,7 +331,7 @@ func (a *App) status(ctx context.Context, pkg string) *Status {
 	}
 	var wg sync.WaitGroup
 	wg.Go(func() {
-		b, err := a.get(ctx, a.logs+"/~supervisor/queue.html", "", 15*time.Minute)
+		b, err := a.get(ctx, a.logs+queuePath, "", queueTTL)
 		if err == nil {
 			q := parseQueue(b, pkg)
 			if q.Total == 0 {
@@ -377,6 +420,7 @@ func (a *App) status(ctx context.Context, pkg string) *Status {
 	})
 	wg.Wait()
 	derive(s)
+	a.track(ctx, s)
 	return s
 }
 
@@ -507,6 +551,20 @@ func main() {
 		slog.Error("cannot create GitHub client", "err", err)
 		os.Exit(1)
 	}
+	rs, err := redisFromEnv()
+	if err != nil {
+		slog.Error("invalid Redis configuration", "err", err)
+		os.Exit(1)
+	}
+	if rs != nil {
+		a.store, a.hist = rs, rs
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := rs.ping(ctx); err != nil {
+			// Not fatal: an outage later is tolerated too.
+			slog.Warn("Redis is not reachable, starting without the shared cache for now", "err", err)
+		}
+		cancel()
+	}
 	h := a.routes(*pkg)
 	gc, err := githubFromEnv()
 	if err != nil {
@@ -542,8 +600,11 @@ func main() {
 			a.sweep(time.Now())
 		}
 	}()
+	if rs != nil {
+		go a.sampleLoop(context.Background())
+	}
 	slog.Info("nixtrack listening", "url", "http://"+*addr, "defaultPackage", *pkg, "githubToken", a.hasToken,
-		"oidc", oc != nil, "githubLogin", gc != nil)
+		"oidc", oc != nil, "githubLogin", gc != nil, "redis", rs != nil)
 	srv := &http.Server{
 		Addr: *addr, Handler: secure(h), MaxHeaderBytes: 64 << 10,
 		ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 15 * time.Second,

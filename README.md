@@ -3,11 +3,13 @@
 # nixtrack
 
 Shows where a nixpkgs package is in its update cycle: upstream release, update
-queue, bot run, pull request, channels.
+queue, bot run, pull request, channels. With a Redis it also keeps what it
+fetched across restarts and shows how the queue position moved over time.
 
 Needs Go 1.27 or later. Uses [go-github](https://github.com/google/go-github)
-for the GitHub API and [goquery](https://github.com/PuerkitoBio/goquery) to read
-the queue and log index pages.
+for the GitHub API, [goquery](https://github.com/PuerkitoBio/goquery) to read
+the queue and log index pages, and [go-redis](https://github.com/redis/go-redis)
+for the optional Redis.
 
     go run .
     # or
@@ -15,8 +17,32 @@ the queue and log index pages.
 
 `-pkg` is optional. Without it the page starts empty and waits for a package name.
 
-With [Task](https://taskfile.dev) (included in the devbox environment):
-`task lint`, `task test`, `task vuln`, `task build`, `task run -- -pkg kubexporter`.
+## Development
+
+The [devbox](https://www.jetify.com/devbox) environment has the pinned tools:
+Go, [Task](https://taskfile.dev), golangci-lint, ko, zizmor and a Redis. Enter
+it with `devbox shell`, or put `devbox run --` in front of a command.
+
+| Task | |
+|---|---|
+| `task` | Lint, test and build |
+| `task lint` | Format and lint the code, audit the workflows |
+| `task test` | Run the tests; they need no Redis |
+| `task vuln` | Check the code and its dependencies for known vulnerabilities |
+| `task build` | Build the `nixtrack` binary |
+| `task run -- -pkg kubexporter` | Run the app; Redis only if `NIXTRACK_REDIS_URL` is set |
+| `task dev -- -pkg kubexporter` | Run the app with the local Redis, which it starts if needed |
+| `task dev REDIS=off -- -pkg kubexporter` | The same without Redis; it is not started |
+| `task redis`, `task redis-stop` | Start the local Redis in the background, stop it |
+| `task image`, `task image-push` | Build the container image locally, or build and push it |
+
+The local Redis listens on `127.0.0.1:6379`, is configured in
+`devbox.d/redis/redis.conf` and keeps its data under `.devbox/`, so the
+[queue history](#queue-history) survives between runs. `REDIS=off` does not
+stop a Redis that is already running. The Redis tasks use `devbox services`, so
+they need the `devbox` command.
+
+## Running
 
 Container image, built with [ko](https://ko.build) into the local Docker daemon:
 
@@ -41,7 +67,21 @@ anyone who can reach it can use it, so keep it on a trusted network.
 `/api/status` allows each client 30 requests at once and then one every two
 seconds; beyond that it answers 429. A client is a GitHub login, or else a
 remote address, so behind a reverse proxy all visitors without a GitHub login
-share one allowance. The cache holds at most 5000 entries, about 100 packages.
+share one allowance. The cache in memory holds at most 5000 entries, about 100
+packages; it is lost on a restart unless there is a [Redis cache](#redis-cache).
+
+## Configuration
+
+Everything is optional.
+
+| Flag or variable | |
+|---|---|
+| `-addr`, `NIXTRACK_ADDR` | Listen address, default `127.0.0.1:8080`; the flag wins |
+| `-pkg` | Package shown when none is asked for |
+| `GITHUB_TOKEN` | Token for the GitHub API, see [below](#login-with-github) |
+| `OIDC_*` | [Login (OIDC)](#login-oidc) |
+| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GITHUB_REDIRECT_URL` | [Login with GitHub](#login-with-github) |
+| `NIXTRACK_REDIS_URL` | [Redis cache](#redis-cache) and [queue history](#queue-history) |
 
 ## Login (OIDC)
 
@@ -107,6 +147,79 @@ an `https://` redirect URL, which also marks the cookies `Secure`.
 GitHub allows 60 API calls an hour, so GitHub data is cached for 15 minutes
 (3 minutes with a token). That covers one or two packages.
 
+## Redis cache
+
+Off unless `NIXTRACK_REDIS_URL` is set. With it, everything nixtrack fetches is
+also kept in a Redis (or Valkey), so a restart does not fetch it all again and
+several replicas share what one of them fetched. That saves GitHub API calls in
+both cases.
+
+| Variable | |
+|---|---|
+| `NIXTRACK_REDIS_URL` | `redis://[USER:PASSWORD@]HOST:PORT[/DB]`, or `rediss://` for TLS |
+
+    docker run --rm -p 8080:8080 -e GITHUB_TOKEN \
+      -e NIXTRACK_REDIS_URL=redis://redis.example.org:6379/0 \
+      ghcr.io/bakito/nixtrack -addr :8080
+
+The cache in memory stays in front of it, and the Redis is never required: when
+it cannot be reached, at the start or later, nixtrack logs a warning, works from
+memory and tries the Redis again after 30 seconds.
+
+Each cache entry expires an hour after its cache time, and after 30 days at the
+latest; a "not found" expires after a minute. All keys start with `nixtrack:v1:`:
+
+| Key | |
+|---|---|
+| `nixtrack:v1:<URL>`, `nixtrack:v1:gh:...`, `nixtrack:v1:run:...` | Cache entries: fetched pages, GitHub answers, parsed bot logs |
+| `nixtrack:v1:hist:seen` | Packages of the queue history, by when they were last opened |
+| `nixtrack:v1:hist:queue:<package>` | Queue positions of one package |
+| `nixtrack:v1:hist:slot:<hour>` | Which replica writes the queue history in that hour; expires after two hours |
+
+What to know with several replicas:
+
+- Replicas do not wait for each other. When an entry runs out, each replica
+  that is asked at that moment fetches it once.
+- The request limit of `/api/status` is counted per replica.
+- GitHub tokens of logged-in users are never written to the Redis, only the
+  public data that was fetched.
+
+Whoever can write to the Redis can change what the page shows. Protect it with
+a password or keep it on a private network.
+
+### Queue history
+
+With a Redis, nixtrack also records where a package is in the update queue,
+and the page shows it as a chart, "Queue position". `/api/status` returns the
+same as `queueHistory`.
+
+- A package is recorded from the first time someone opens it, once an hour,
+  also while nobody looks. It stops 30 days after it was last opened.
+- At most 500 packages are recorded: beyond that, the ones opened longest ago
+  are dropped.
+- Positions are kept for 90 days. The page gets at most about 600 of them,
+  evenly spread.
+- With several replicas, one of them writes each hour.
+- Stored is which packages were opened and their positions, not who opened
+  them.
+
+The chart appears once there are two positions, so about an hour after the
+first visit. It also shows the length of the queue, and a gap where the package
+was not in the queue. To sample, nixtrack reads the queue page once an hour
+while any package is recorded.
+
+### Memory and persistence
+
+nixtrack sets no size limit in the Redis. The cache is bounded by the expiry
+only, and the queue page alone is about 5 MB. Which limit fits depends on what
+matters:
+
+- Only the cache: `maxmemory` with the `allkeys-lru` policy. The queue history
+  may then be evicted like anything else.
+- The queue history too: enough memory and `noeviction`, or `volatile-ttl`.
+  It also needs persistence (RDB or AOF), or it is lost when the Redis
+  restarts. Unlike the cache, it cannot be fetched again.
+
 ## Release
 
 Pushing a `v*` tag runs `.github/workflows/release.yml`. It runs the tests,
@@ -128,6 +241,7 @@ Audit the workflow with `task zizmor`.
 | Release, PRs, channel list, version per channel | GitHub REST API |
 | Latest builds | Hydra JSON API (`/api/latestbuilds`) |
 | Queue, bot logs | Parsed from nixpkgs-update-logs.nixos.org, which has no API |
+| Queue position over time | Recorded by nixtrack itself from the queue page, in the Redis |
 
 Only packages in `pkgs/by-name` with a literal `version = "..."` are supported.
 The expected run date is the last run plus the queue's cycle time: an estimate.

@@ -4,6 +4,7 @@ vars:
   IMAGE: ghcr.io/bakito/nixtrack
   # renovate: datasource=go depName=golang.org/x/vuln
   GOVULNCHECK_VERSION: v1.11.0
+  REDIS_PORT: '{{.REDIS_PORT | default "6379"}}' # set by the devbox redis plugin
 
 tasks:
   default:
@@ -69,4 +70,32 @@ tasks:
   run:
     desc: 'Run the app; pass flags after --, e.g. task run -- -pkg kubexporter'
     cmds:
+      - go run . {{.CLI_ARGS}}
+
+  redis:
+    desc: Start the local Redis of the devbox environment in the background (127.0.0.1:6379)
+    cmds:
+      - devbox services up redis -b
+      - timeout 15 sh -c 'until redis-cli -p {{.REDIS_PORT}} ping >/dev/null 2>&1; do sleep 0.2; done'
+    status:
+      - redis-cli -p {{.REDIS_PORT}} ping
+
+  redis-stop:
+    desc: Stop the local Redis
+    cmds:
+      - devbox services stop redis
+
+  dev:
+    desc: 'Run the app with the local Redis; without it: task dev REDIS=off. Flags after --, e.g. task dev -- -pkg kubexporter'
+    vars:
+      REDIS: '{{.REDIS | default "on"}}'
+    preconditions:
+      - sh: '[ "{{.REDIS}}" = on ] || [ "{{.REDIS}}" = off ]'
+        msg: 'REDIS must be on or off, got "{{.REDIS}}"'
+    env:
+      # Empty is the same as not set: no Redis.
+      NIXTRACK_REDIS_URL: '{{if eq .REDIS "on"}}redis://127.0.0.1:{{.REDIS_PORT}}{{end}}'
+    cmds:
+      - task: redis
+        if: '[ "{{.REDIS}}" = on ]'
       - go run . {{.CLI_ARGS}}
