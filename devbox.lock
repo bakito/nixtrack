@@ -119,6 +119,44 @@
         }
       }
     },
+    "govulncheck@1.11.0": {
+      "last_modified": "2026-12-17T07:46:21Z",
+      "resolved": "github:NixOS/nixpkgs/1e69be93f90631933f1b6cb823bc985c152d2575#govulncheck",
+      "source": "devbox-search",
+      "version": "1.11.0",
+      "systems": {
+        "aarch64-darwin": {
+          "outputs": [
+            {
+              "name": "out",
+              "path": "/nix/store/qvrlc95jxb4m14ahhg15p5y67m57rg2b-govulncheck-1.11.0",
+              "default": true
+            }
+          ],
+          "store_path": "/nix/store/qvrlc95jxb4m14ahhg15p5y67m57rg2b-govulncheck-1.11.0"
+        },
+        "aarch64-linux": {
+          "outputs": [
+            {
+              "name": "out",
+              "path": "/nix/store/9r54ijd2n95jpqdghp4aic18fwx4y7w4-govulncheck-1.11.0",
+              "default": true
+            }
+          ],
+          "store_path": "/nix/store/9r54ijd2n95jpqdghp4aic18fwx4y7w4-govulncheck-1.11.0"
+        },
+        "x86_64-linux": {
+          "outputs": [
+            {
+              "name": "out",
+              "path": "/nix/store/npfirq9a8a83xd5aybqjvb4icv4s4zya-govulncheck-1.11.0",
+              "default": true
+            }
+          ],
+          "store_path": "/nix/store/npfirq9a8a83xd5aybqjvb4icv4s4zya-govulncheck-1.11.0"
+        }
+      }
+    },
     "ko@0.19.1": {
       "last_modified": "2026-12-30T06:52:16Z",
       "resolved": "github:NixOS/nixpkgs/c844c734907996d0ba3628f9b4815934b41e6248#ko",
