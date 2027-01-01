@@ -31,7 +31,7 @@ li.unknown::after{border-style:dotted}
 .r{display:flex;gap:12px;justify-content:space-between;padding:11px 0;border-top:1px solid var(--line);flex-wrap:wrap}
 .r span:first-child{font-weight:600}.g{color:var(--ok)}.b{color:var(--bad)}.w{color:var(--hot)}.m{color:var(--soft)}
 .runs{background:var(--panel)}
-footer{padding-block:20px;border-top:1px solid var(--line);color:var(--soft);font-size:14px}footer a{display:inline-flex;align-items:center;gap:8px}footer svg{width:20px;height:20px;fill:currentColor}#gh svg{width:16px;height:16px;fill:currentColor;vertical-align:-3px;margin-right:6px}
+footer{padding-block:20px;border-top:1px solid var(--line);color:var(--soft);font-size:14px}footer a{display:inline-flex;align-items:center;gap:8px}footer .in{display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap}footer svg{width:20px;height:20px;fill:currentColor}#gh svg{width:16px;height:16px;fill:currentColor;vertical-align:-3px;margin-right:6px}
 .run{display:grid;grid-template-columns:112px 170px minmax(0,1fr);gap:4px 16px;padding:11px 0;border-top:1px solid var(--line)}
 .run span{overflow-wrap:anywhere}
 .sprite{position:absolute}
@@ -61,7 +61,7 @@ table{border-collapse:collapse;font-variant-numeric:tabular-nums}th,td{text-alig
 <section class="band" id="rs"><div class="in"><div class="two"><div><h2>Backend</h2><div id="rv"></div></div>
 <div><h2>Queue history</h2><div id="rp"></div></div></div><h2 class="n">Searches of logged-in users</h2><div id="rw"></div><p class="m" id="ra"></p></div></section>
 <section class="band"><div class="in"><h2>Pull requests</h2><div id="pr"></div><p class="m" id="at"></p></div></section></main>
-<footer class="band"><div class="in"><a href="https://github.com/bakito/nixtrack" target="_blank" rel="noopener"><svg aria-hidden="true"><use href="#mark"/></svg>nixtrack on GitHub</a></div></footer>
+<footer class="band"><div class="in"><a href="https://github.com/bakito/nixtrack" target="_blank" rel="noopener"><svg aria-hidden="true"><use href="#mark"/></svg>nixtrack on GitHub</a><span id="ver">{{version}}</span></div></footer>
 <script>{
 const $=i=>document.getElementById(i);
 const el=(t,c,x,u)=>{const e=document.createElement(t);if(c)e.className=c;
@@ -81,7 +81,7 @@ async function who(){
  try{const r=await fetch('/api/user');if(!r.ok)return false;const u=await r.json();
   admin=!!u.admin;
   if(!u.github){$('gh').replaceChildren(...(u.admin?[page('Stats','?view=stats','Statistics of this server')]:[]));return false}
-  $('gh').replaceChildren(mark(),...(u.admin?[page('Stats','?view=stats','Statistics of this server'),' · ']:[]),...(u.login?[u.login+' · ',link('Log out','/auth/github/logout',u.required?'Tracking needs a login':'Go back to the shared GitHub access of this server')]:[link('Log in with GitHub','/auth/github/login','GitHub data is then read with your own account and rate limit')]));
+  const st=u.admin?[page('Stats','?view=stats','Statistics of this server'),' · ']:[];$('gh').replaceChildren(mark(),...(u.login?[u.login+' · ',...st,link('Log out','/auth/github/logout',u.required?'Tracking needs a login':'Go back to the shared GitHub access of this server')]:[...st,link('Log in with GitHub','/auth/github/login','GitHub data is then read with your own account and rate limit')]));
   $('f').hidden=!!u.required&&!u.login;return $('f').hidden}catch{return false}
 }
 // The queue position over time. It is only sent when the server has a Redis.
@@ -134,7 +134,7 @@ async function stats(n){
  if(n!==seq)return;
  $('m').hidden=false;$('m').className='stats';
  const kv=(k,v,c)=>row('r',el('span','',k),el('span',c||'',v));
- const state={off:['Not configured (NIXTRACK_REDIS_URL is not set)','m'],up:['Up','g'],down:['Down','b']}[d.state]||[d.state,'m'];
+ const state={off:['Not configured (NIXTRACK_REDIS_URL is not set)','m'],up:['Up','w'],down:['Down','b']}[d.state]||[d.state,'m'];
  const rows=[kv('State',state[0]+(d.paused?', left alone by nixtrack for 30 seconds after a failure':''),state[1])];
  if(d.error)rows.push(kv('Error',d.error,'b'));
  if(d.state==='up'){const all=d.hits+d.misses;rows.push(

@@ -4,14 +4,17 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"embed"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"runtime/debug"
 	"strconv"
 	"time"
 
@@ -20,7 +23,20 @@ import (
 )
 
 //go:embed index.html
-var indexHTML []byte
+var indexSrc []byte
+
+// The page with the version of this build at its bottom.
+var indexHTML = bytes.ReplaceAll(indexSrc, []byte("{{version}}"), []byte(html.EscapeString(version())))
+
+// version is the version of this build as Go recorded it from git: the tag
+// for a release, a pseudo-version for a build in between, "dev" where there
+// is none, as with go run.
+func version() string {
+	if bi, ok := debug.ReadBuildInfo(); ok && bi.Main.Version != "" && bi.Main.Version != "(devel)" {
+		return bi.Main.Version
+	}
+	return "dev"
+}
 
 // Icon and wordmark for the page, made from img/ for the dark header.
 //
