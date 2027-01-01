@@ -2,8 +2,6 @@ version: '3'
 
 vars:
   IMAGE: ghcr.io/bakito/nixtrack
-  # renovate: datasource=go depName=golang.org/x/vuln
-  GOVULNCHECK_VERSION: v1.11.0
   REDIS_PORT: '{{.REDIS_PORT | default "6379"}}' # set by the devbox redis plugin
 
 tasks:
@@ -34,7 +32,7 @@ tasks:
   vuln:
     desc: Check the code and its dependencies for known vulnerabilities
     cmds:
-      - go run golang.org/x/vuln/cmd/govulncheck@{{.GOVULNCHECK_VERSION}} ./...
+      - govulncheck ./...
 
   test:
     desc: Run the tests

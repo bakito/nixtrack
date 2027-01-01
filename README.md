@@ -298,8 +298,8 @@ The image has no shell and no curl, so nixtrack can ask itself: `nixtrack
 ## Development
 
 The [devbox](https://www.jetify.com/devbox) environment has the pinned tools:
-Go, [Task](https://taskfile.dev), golangci-lint, ko, zizmor and a Redis. Enter
-it with `devbox shell`, or put `devbox run --` in front of a command.
+Go, [Task](https://taskfile.dev), govulncheck, golangci-lint, ko, zizmor and a
+Redis. Enter it with `devbox shell`, or put `devbox run --` in front of a command.
 
 | Task | |
 |---|---|
