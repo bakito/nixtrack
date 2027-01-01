@@ -55,18 +55,23 @@ var (
 	numRe     = regexp.MustCompile(`\d+|[a-zA-Z]+`)
 )
 
-func parseQueue(body, pkg string) Queue {
-	var q Queue
+// queueHead reads the two values above the queue table.
+func queueHead(body string) (updated string, cycleDays float64) {
 	if m := updatedRe.FindStringSubmatch(body); m != nil {
-		q.Updated = m[1]
+		updated = m[1]
 	}
 	if m := cycleRe.FindStringSubmatch(body); m != nil {
-		q.CycleDays, _ = strconv.ParseFloat(m[1], 64)
+		cycleDays, _ = strconv.ParseFloat(m[1], 64)
 	}
-	q.Entries = []QueueEntry{}
+	return updated, cycleDays
+}
+
+// queueRows calls row for every entry of the queue table, in page order, with
+// its position, the package and the fields of the payload.
+func queueRows(body string, row func(n int, pkg string, payload []string)) {
 	doc, err := goquery.NewDocumentFromReader(strings.NewReader(body))
 	if err != nil {
-		return q
+		return
 	}
 	doc.Find("tr").Each(func(_ int, tr *goquery.Selection) {
 		td := tr.Find("td")
@@ -74,12 +79,19 @@ func parseQueue(body, pkg string) Queue {
 		if err != nil || td.Length() < 3 {
 			return
 		}
+		row(n, strings.TrimSpace(td.Eq(1).Text()), strings.Fields(td.Eq(2).Text()))
+	})
+}
+
+func parseQueue(body, pkg string) Queue {
+	q := Queue{Entries: []QueueEntry{}}
+	q.Updated, q.CycleDays = queueHead(body)
+	queueRows(body, func(n int, name string, f []string) {
 		q.Total = max(q.Total, n)
-		if strings.TrimSpace(td.Eq(1).Text()) != pkg {
+		if name != pkg {
 			return
 		}
 		e := QueueEntry{Position: n}
-		f := strings.Fields(td.Eq(2).Text())
 		// "0 1" is the placeholder used by packages with an updateScript.
 		if len(f) >= 2 && (f[0] != "0" || f[1] != "1") {
 			e.Old, e.New = f[0], f[1]
@@ -90,6 +102,28 @@ func parseQueue(body, pkg string) Queue {
 		q.Entries = append(q.Entries, e)
 	})
 	return q
+}
+
+// queueTime parses the "last updated" value of the queue page. The zero time
+// means it could not be read.
+func queueTime(updated string) time.Time {
+	t, err := time.Parse("2006-01-02 15:04:05 MST", updated)
+	if err != nil {
+		return time.Time{}
+	}
+	return t.UTC()
+}
+
+// parseQueuePositions reads the position of every package in one pass, for the
+// history. A package with several rows gets the last one, as on the page.
+func parseQueuePositions(body string) (updated time.Time, total int, pos map[string]int) {
+	u, _ := queueHead(body)
+	pos = map[string]int{}
+	queueRows(body, func(n int, name string, _ []string) {
+		total = max(total, n)
+		pos[name] = n
+	})
+	return queueTime(u), total, pos
 }
 
 // parseIndex reads the nginx directory listing and returns runs oldest first.

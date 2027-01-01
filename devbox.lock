@@ -167,6 +167,45 @@
         }
       }
     },
+    "redis@8.12.2": {
+      "last_modified": "2026-12-30T06:52:16Z",
+      "plugin_version": "0.0.3",
+      "resolved": "github:NixOS/nixpkgs/c844c734907996d0ba3628f9b4815934b41e6248#redis",
+      "source": "devbox-search",
+      "version": "8.12.2",
+      "systems": {
+        "aarch64-darwin": {
+          "outputs": [
+            {
+              "name": "out",
+              "path": "/nix/store/i5iwkxarcp7q5ma86rq5r9v132q8p3r2-redis-8.12.2",
+              "default": true
+            }
+          ],
+          "store_path": "/nix/store/i5iwkxarcp7q5ma86rq5r9v132q8p3r2-redis-8.12.2"
+        },
+        "aarch64-linux": {
+          "outputs": [
+            {
+              "name": "out",
+              "path": "/nix/store/1zwfnh86wh53mn706bypzqny9zxsmw50-redis-8.12.2",
+              "default": true
+            }
+          ],
+          "store_path": "/nix/store/1zwfnh86wh53mn706bypzqny9zxsmw50-redis-8.12.2"
+        },
+        "x86_64-linux": {
+          "outputs": [
+            {
+              "name": "out",
+              "path": "/nix/store/c5k8d2l587rrzg3jgl4k03pp5vbjkzkh-redis-8.12.2",
+              "default": true
+            }
+          ],
+          "store_path": "/nix/store/c5k8d2l587rrzg3jgl4k03pp5vbjkzkh-redis-8.12.2"
+        }
+      }
+    },
     "zizmor@1.33.1": {
       "last_modified": "2026-12-30T06:52:16Z",
       "resolved": "github:NixOS/nixpkgs/c844c734907996d0ba3628f9b4815934b41e6248#zizmor",

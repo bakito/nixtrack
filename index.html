@@ -35,6 +35,15 @@ footer{padding-block:20px;border-top:1px solid var(--line);color:var(--soft);fon
 .run{display:grid;grid-template-columns:112px 170px minmax(0,1fr);gap:4px 16px;padding:11px 0;border-top:1px solid var(--line)}
 .run span{overflow-wrap:anywhere}
 .sprite{position:absolute}
+#qr{margin:0 0 8px;font-variant-numeric:tabular-nums}#qr b{font-size:18px}
+#qc svg{display:block;width:100%;height:220px;touch-action:pan-y;border-radius:8px}
+#qc text{fill:var(--soft);font-size:12px}
+.ql{fill:none;stroke:var(--ok);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+.qe{fill:none;stroke:var(--soft);stroke-width:1.5;stroke-dasharray:6 4}
+.qg{stroke:var(--line);stroke-width:1}.qx{stroke:var(--soft);stroke-width:1}
+.qp{fill:var(--ok);stroke:var(--bg);stroke-width:2}
+details{margin-top:12px}summary{cursor:pointer;color:var(--soft);width:fit-content}#qt{max-height:320px;overflow:auto;margin-top:8px}
+table{border-collapse:collapse;font-variant-numeric:tabular-nums}th,td{text-align:right;padding:6px 24px 6px 0;border-top:1px solid var(--line)}th:first-child,td:first-child{text-align:left}th{font-weight:600}
 @media(max-width:760px){ol{grid-template-columns:1fr}li.s{padding:0 0 22px 38px}li.s::before{top:4px;bottom:-4px;left:10px;right:auto;width:4px;height:auto}.two{grid-template-columns:1fr}.run{grid-template-columns:112px minmax(0,1fr)}.run span:last-child{grid-column:1/-1}}
 </style></head><body>
 <svg class="sprite" width="0" height="0" aria-hidden="true"><symbol id="mark" viewBox="0 0 16 16"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8"/></symbol></svg>
@@ -45,6 +54,8 @@ footer{padding-block:20px;border-top:1px solid var(--line);color:var(--soft);fon
 <main id="m"><section class="band"><div class="in"><div id="err" role="status"></div><div class="two">
 <div><h2>Version in each channel</h2><div id="ch"></div></div>
 <div><h2>Latest Hydra builds</h2><div id="hy"></div></div></div></div></section>
+<section class="band" id="qs" hidden><div class="in"><h2>Queue position</h2><p id="qr" aria-live="polite"></p><div id="qc"></div><p class="m" id="qn"></p>
+<details><summary>Show as table</summary><div id="qt"></div></details></div></section>
 <section class="band runs"><div class="in"><h2>Bot runs</h2><div id="ru"></div></div></section>
 <section class="band"><div class="in"><h2>Pull requests</h2><div id="pr"></div><p class="m" id="at"></p></div></section></main>
 <footer class="band"><div class="in"><a href="https://github.com/bakito/nixtrack" target="_blank" rel="noopener"><svg aria-hidden="true"><use href="#mark"/></svg>nixtrack on GitHub</a></div></footer>
@@ -57,7 +68,7 @@ const day=d=>new Date(d).toLocaleDateString(undefined,{day:'numeric',month:'shor
 const put=(id,list,none)=>$(id).replaceChildren(...(list.length?list:[el('p','m',none)]));
 const out={pr:['Opened PR','g'],current:['Already current','m'],waiting:['PR already open','w'],failed:['Failed','b'],running:['Running','w'],unknown:['Log not read','m']};
 let pkg=new URLSearchParams(location.search).get('pkg')||'',seq=0;
-const idle=()=>{document.title='Nixpkgs update tracker';$('h').textContent='Nixpkgs update tracker';$('sum').textContent='Enter a package name to see where it is in its update cycle.';$('st').replaceChildren();$('err').replaceChildren();$('m').hidden=true};
+const idle=()=>{document.title='Nixpkgs update tracker';$('h').textContent='Nixpkgs update tracker';$('sum').textContent='Enter a package name to see where it is in its update cycle.';$('st').replaceChildren();$('err').replaceChildren();$('m').hidden=true;qh=[]};
 const link=(x,u,t)=>{const a=document.createElement('a');a.href=u+'?rd='+encodeURIComponent(location.pathname+location.search);a.textContent=x;a.title=t;return a};
 const mark=()=>{const t=document.createElement('template');t.innerHTML='<svg aria-hidden="true"><use href="#mark"/></svg>';return t.content.firstChild};
 // Only there when the server has GitHub login configured.
@@ -67,6 +78,44 @@ async function who(){
   $('gh').replaceChildren(mark(),...(u.login?[u.login+' · ',link('Log out','/auth/github/logout',u.required?'Tracking needs a login':'Go back to the shared GitHub access of this server')]:[link('Log in with GitHub','/auth/github/login','GitHub data is then read with your own account and rate limit')]));
   $('f').hidden=!!u.required&&!u.login;return $('f').hidden}catch{return false}
 }
+// The queue position over time. It is only sent when the server has a Redis.
+const S=(t,a,x)=>{const e=document.createElementNS('http://www.w3.org/2000/svg',t);for(const k in a)e.setAttribute(k,a[k]);if(x!=null)e.textContent=x;return e};
+const num=n=>n.toLocaleString();
+const when=t=>new Date(t).toLocaleString(undefined,{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
+let qh=[];
+function chart(){
+ const p=qh;$('qs').hidden=p.length<2;if(p.length<2)return;
+ const box=$('qc'),W=Math.max(box.clientWidth,280),H=220,L=52,R=14,T=18,B=26;
+ const ms=q=>+new Date(q.time),t0=ms(p[0]),t1=ms(p.at(-1)),top=Math.max(1,...p.map(q=>Math.max(q.total,q.position)));
+ const mag=10**Math.floor(Math.log10(top/4)),step=[1,2,5,10].map(k=>k*mag).find(k=>k>=top/4),ymax=Math.ceil(top/step)*step;
+ const x=q=>L+(W-L-R)*(ms(q)-t0)/(t1-t0||1),y=v=>T+(H-T-B)*(1-v/ymax);
+ const tick=v=>ymax>=10000?Intl.NumberFormat(undefined,{notation:'compact'}).format(v):num(v);
+ const svg=S('svg',{viewBox:`0 0 ${W} ${H}`,height:H,tabindex:0,role:'img','aria-label':`Queue position from ${when(p[0].time)} to ${when(p.at(-1).time)}. Use the arrow keys to read single values; the table below has all of them.`});
+ for(let v=0;v<=ymax;v+=step)svg.append(S('line',{class:'qg',x1:L,x2:W-R,y1:y(v),y2:y(v)}),S('text',{x:L-8,y:y(v)+4,'text-anchor':'end'},tick(v)));
+ const days=t1-t0>1728e5,n=Math.max(1,Math.min(6,Math.floor((W-L-R)/120)));
+ for(let i=0;i<=n;i++){const t=t0+(t1-t0)*i/n;svg.append(S('text',{x:L+(W-L-R)*i/n,y:H-6,'text-anchor':i===0?'start':i===n?'end':'middle'},new Date(t).toLocaleString(undefined,days?{day:'numeric',month:'short'}:{hour:'2-digit',minute:'2-digit'})))}
+ // The end of the queue, as the reference for the position.
+ svg.append(S('polyline',{class:'qe',points:p.map(q=>x(q)+','+y(q.total)).join(' ')}),S('text',{x:L,y:y(p[0].total)-6},'End of the queue'));
+ // One line per stretch in the queue; a stretch of one sample is a dot.
+ let run=[];const flush=()=>{if(run.length>1)svg.append(S('polyline',{class:'ql',points:run.map(q=>x(q)+','+y(q.position)).join(' ')}));else if(run.length)svg.append(S('circle',{class:'qp',cx:x(run[0]),cy:y(run[0].position),r:4}));run=[]};
+ for(const q of p){if(q.position>0)run.push(q);else flush()}flush();
+ const cross=S('line',{class:'qx',y1:T,y2:H-B}),dot=S('circle',{class:'qp',r:5});svg.append(cross,dot);
+ let at=p.length-1;
+ const show=(i,on)=>{at=Math.max(0,Math.min(p.length-1,i));const q=p[at];
+  cross.setAttribute('x1',x(q));cross.setAttribute('x2',x(q));cross.setAttribute('visibility',on?'visible':'hidden');
+  dot.setAttribute('cx',x(q));dot.setAttribute('cy',y(q.position));dot.setAttribute('visibility',q.position>0?'visible':'hidden');
+  $('qr').replaceChildren(el('b','',q.position>0?`Position ${num(q.position)} of ${num(q.total)}`:'Not in the queue'),' · '+when(q.time)+(on?'':' (latest)'))};
+ svg.onpointermove=e=>{const px=e.clientX-svg.getBoundingClientRect().left;let b=0;p.forEach((q,i)=>{if(Math.abs(x(q)-px)<Math.abs(x(p[b])-px))b=i});show(b,true)};
+ svg.onpointerleave=svg.onblur=()=>show(p.length-1,false);
+ svg.onfocus=()=>show(at,true);
+ svg.onkeydown=e=>{const d={ArrowLeft:-1,ArrowRight:1}[e.key];if(d){e.preventDefault();show(at+d,true)}};
+ box.replaceChildren(svg);show(at,false);
+ $('qn').textContent='Lower is closer to the front of the queue, where the bot picks packages up.'+(p.some(q=>!q.position)?' Where the line stops, the package was not in the queue.':'');
+ const tb=document.createElement('table'),tr=(t,...c)=>{const r=document.createElement('tr');r.append(...c.map(v=>el(t,'',v)));return r};
+ tb.append(tr('th','Queue page from','Position','Queue length'),...p.slice().reverse().map(q=>tr('td',when(q.time),q.position>0?num(q.position):'not in the queue',num(q.total))));
+ $('qt').replaceChildren(tb);
+}
+addEventListener('resize',chart);
 async function load(){
  const n=++seq;let d;
  if(await who()){if(n===seq){idle();$('sum').textContent='Log in with GitHub to track a package.'}return}
@@ -86,6 +135,7 @@ async function load(){
  put('hy',d.builds.map(b=>row('r',el('span','',b.system),b.error||b.missing?el('span','m',b.error||'No build found',b.url):el('span',b.ok?'g':'b',`${b.name}: ${b.ok?'succeeded':'failed (status '+b.status+')'}, ${day(b.time*1000)}`,b.url))),'No data');
  put('ru',d.runs.slice().reverse().map(r=>{const o=out[r.outcome]||out.unknown;return row('run',el('span','',r.date,r.url),el('span',o[1],o[0]+(r.pr?' #'+r.pr:''),r.pr&&'https://github.com/NixOS/nixpkgs/pull/'+r.pr),el('span','m',[r.new&&`${r.old} → ${r.new}`,r.outcome!=='current'&&r.reason].filter(Boolean).join(': ')))}),'No runs found');
  put('pr',d.prs.map(p=>row('r',el('span','',`#${p.number} ${p.title}`,p.url),el('span',p.state==='merged'?'g':p.state==='open'?'w':'b',`${p.state} ${day(p.merged||p.created)}`))),'No pull requests found');
+ qh=d.queueHistory||[];chart();
  $('at').textContent='Checked '+new Date(d.checked).toLocaleString()+(d.queue?`. Queue page from ${d.queue.updated}, cycle time ${d.queue.cycleDays} days.`:'');
 }
 $('f').onsubmit=e=>{e.preventDefault();pkg=$('pkg').value.trim();history.replaceState(null,'',pkg?'?pkg='+encodeURIComponent(pkg):location.pathname);$('h').textContent='Loading…';load()};
