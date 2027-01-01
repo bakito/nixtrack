@@ -80,8 +80,8 @@ const mark=()=>{const t=document.createElement('template');t.innerHTML='<svg ari
 async function who(){
  try{const r=await fetch('/api/user');if(!r.ok)return false;const u=await r.json();
   admin=!!u.admin;
-  if(!u.github){$('gh').replaceChildren(...(u.admin?[page('Redis','?view=redis','Statistics of the Redis of this server')]:[]));return false}
-  $('gh').replaceChildren(mark(),...(u.admin?[page('Redis','?view=redis','Statistics of the Redis of this server'),' · ']:[]),...(u.login?[u.login+' · ',link('Log out','/auth/github/logout',u.required?'Tracking needs a login':'Go back to the shared GitHub access of this server')]:[link('Log in with GitHub','/auth/github/login','GitHub data is then read with your own account and rate limit')]));
+  if(!u.github){$('gh').replaceChildren(...(u.admin?[page('Stats','?view=redis','Statistics of this server')]:[]));return false}
+  $('gh').replaceChildren(mark(),...(u.admin?[page('Stats','?view=redis','Statistics of this server'),' · ']:[]),...(u.login?[u.login+' · ',link('Log out','/auth/github/logout',u.required?'Tracking needs a login':'Go back to the shared GitHub access of this server')]:[link('Log in with GitHub','/auth/github/login','GitHub data is then read with your own account and rate limit')]));
   $('f').hidden=!!u.required&&!u.login;return $('f').hidden}catch{return false}
 }
 // The queue position over time. It is only sent when the server has a Redis.
@@ -126,7 +126,7 @@ addEventListener('resize',chart);
 const bytes=n=>{const u=['B','KB','MB','GB','TB'];let i=0;while(n>=1024&&i<u.length-1){n/=1024;i++}return (i?n.toFixed(1):n)+' '+u[i]};
 const span=s=>{const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return d?`${d} d ${h} h`:h?`${h} h ${m} min`:`${m} min`};
 async function redis(n){
- document.title='Redis · nixtrack';$('h').textContent='Redis';$('st').replaceChildren();$('err').replaceChildren();
+ document.title='Stats · nixtrack';$('h').textContent='Stats';$('st').replaceChildren();$('err').replaceChildren();
  $('sum').textContent='The cache, the queue history and the searches of logged-in users of this server.';
  let d;
  try{const r=await fetch('/api/redis');if(n!==seq)return;if(!r.ok)throw Error(r.status===404?'This view is only for the admins of this server.':await r.text());d=await r.json()}
