@@ -39,6 +39,34 @@ var logs = map[string]string{
 	"2026-12-21": LogHead + "UPDATED kubexporter-0.10.8\nThe diff was empty after rewrites.\n",
 }
 
+// AllPackages is an all-packages.nix with go, which is not under pkgs/by-name.
+const AllPackages = `{ lib, pkgs }:
+with pkgs;
+{
+  buildGoModule = callPackage ../build-support/go/module.nix {
+    go = go_1_27;
+  };
+
+  go = go_1_27;
+  go_latest = go;
+  inherit ({ go_1_27 = callPackage ../development/compilers/go/1.27.nix { }; }) go_1_27;
+  go_1_26 = callPackage ../development/compilers/go/1.26.nix { };
+
+  gcc = callPackage ../development/compilers/gcc { };
+  wrapped =
+    wrapThing (callPackage ../tools/wrapped/default.nix { });
+  kubexporter-alias = kubexporter;
+  python3 = python313;
+  loop = loop;
+  up = callPackage ../../up.nix { };
+}
+`
+
+// file answers like the GitHub API does for a file.
+func file(w http.ResponseWriter, content string) {
+	fmt.Fprintf(w, `{"type":"file","encoding":"base64","content":%q}`, base64.StdEncoding.EncodeToString([]byte(content)))
+}
+
 // QueueAt is the time of QueueHTML.
 var QueueAt = time.Date(2026, 12, 31, 21, 5, 37, 0, time.UTC)
 
@@ -76,8 +104,11 @@ func New(t *testing.T, ghDown bool, pre func(http.ResponseWriter, *http.Request)
 			if r.URL.Query().Get("ref") == "nixos-26.05" {
 				v = "0.8.4"
 			}
-			nix := fmt.Sprintf("version = %q; owner = \"bakito\"; repo = \"kubexporter\";", v)
-			fmt.Fprintf(w, `{"type":"file","encoding":"base64","content":%q}`, base64.StdEncoding.EncodeToString([]byte(nix)))
+			file(w, fmt.Sprintf("version = %q; owner = \"bakito\"; repo = \"kubexporter\";", v))
+		case strings.HasSuffix(p, "/pkgs/top-level/all-packages.nix"):
+			file(w, AllPackages)
+		case strings.HasSuffix(p, "/pkgs/development/compilers/go/1.27.nix"):
+			file(w, `mkGoDerivation (finalAttrs: { version = "1.27.5"; })`)
 		case strings.HasSuffix(p, "/releases/latest"):
 			fmt.Fprint(
 				w,

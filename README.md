@@ -49,7 +49,7 @@ parts together, and the packages under `internal/`:
 | Package | |
 |---|---|
 | `track` | Reads where a package is in its update cycle and derives the five stages; queue history and searches |
-| `parse` | Parses the queue page, the log index, the bot logs and `package.nix`; compares versions |
+| `parse` | Parses the queue page, the log index, the bot logs, `package.nix` and `all-packages.nix`; compares versions |
 | `cache` | The cache in memory, with the Redis behind it |
 | `store` | The Redis: shared cache, queue history, searches of logged-in users, statistics |
 | `login` | The OIDC login, the login with GitHub, and who is an admin |
@@ -350,5 +350,9 @@ Audit the workflow with `task zizmor`.
 | Queue, bot logs | Parsed from nixpkgs-update-logs.nixos.org, which has no API |
 | Queue position over time | Recorded by nixtrack itself from the queue page, in the Redis |
 
-Only packages in `pkgs/by-name` with a literal `version = "..."` are supported.
+A package needs a file of its own with a literal `version = "..."`: the one in
+`pkgs/by-name`, or the one `pkgs/top-level/all-packages.nix` names with
+`callPackage`, also through aliases (`go = go_1_27;`). Packages that are
+defined in another way, such as `python3` or those of a package set like
+`python3Packages`, are not supported.
 The expected run date is the last run plus the queue's cycle time: an estimate.

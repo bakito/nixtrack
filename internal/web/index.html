@@ -170,7 +170,7 @@ async function load(){
  document.title=d.package+' update tracker';
  const now=(d.stages||[]).find(s=>s.state!=='done');
  $('h').textContent=!d.target?d.package+': no version found':d.master===d.target?`${d.package} ${d.target}`:`${d.package} ${d.master||'?'} → ${d.target}`;
- $('sum').textContent=!d.target?'No version could be read. Only packages under pkgs/by-name are supported; see the errors below.':now?now.title+': ':'This version is in all unstable channels. Nothing is pending.';
+ $('sum').textContent=!d.target?'No version could be read. The package needs a file of its own in nixpkgs with a literal version; see the errors below.':now?now.title+': ':'This version is in all unstable channels. Nothing is pending.';
  if(d.target&&now)$('sum').append(el('span','',now.text,now.url),now.detail?'. '+now.detail:'');
  $('st').replaceChildren(...(d.stages||[]).map(s=>{const e=el('li','s '+s.state);e.append(el('small','',s.title),el('b','',s.text,s.url));if(s.detail)e.append(el('p','',s.detail));return e}));
  $('err').replaceChildren(...Object.entries(d.errors).map(([k,v])=>el('p','',`${k}: ${v}`)));
