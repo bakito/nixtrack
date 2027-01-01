@@ -68,7 +68,7 @@ func (a *Server) Routes(def string) http.Handler {
 	})
 	// Statistics of the Redis, for the admins of either login. For everyone
 	// else the path does not exist.
-	mux.HandleFunc("GET /api/redis", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/stats", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if !a.admins.Is(r.Context()) {
 			http.NotFound(w, r)

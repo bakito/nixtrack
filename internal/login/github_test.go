@@ -253,18 +253,18 @@ func TestGitHubAdmin(t *testing.T) {
 	if _, body := h.get(t, "/api/user"); body != `{"login":"alice","github":true}` {
 		t.Fatalf("not an admin: %q", body)
 	}
-	if code, _ := h.get(t, "/api/redis"); code != http.StatusNotFound {
+	if code, _ := h.get(t, "/api/stats"); code != http.StatusNotFound {
 		t.Fatalf("statistics for someone who is not an admin: %d", code)
 	}
 	h.nix.admins.Names = map[string]bool{"alice": true}
 	if _, body := h.get(t, "/api/user"); body != `{"login":"alice","github":true,"admin":true}` {
 		t.Fatalf("admin: %q", body)
 	}
-	if code, body := h.get(t, "/api/redis"); code != http.StatusOK || !strings.Contains(body, `"state":"off"`) {
+	if code, body := h.get(t, "/api/stats"); code != http.StatusOK || !strings.Contains(body, `"state":"off"`) {
 		t.Fatalf("statistics for an admin: %d %s", code, body)
 	}
 	h.get(t, "/auth/github/logout")
-	if code, _ := h.get(t, "/api/redis"); code != http.StatusNotFound {
+	if code, _ := h.get(t, "/api/stats"); code != http.StatusNotFound {
 		t.Fatalf("statistics after logout: %d", code)
 	}
 }
@@ -281,7 +281,7 @@ func TestGitHubWithOIDCAdmin(t *testing.T) {
 	if _, body := h.get(t, "/api/user"); body != `{"login":"","github":true,"admin":true}` {
 		t.Fatalf("user: %q", body)
 	}
-	if code, _ := h.get(t, "/api/redis"); code != http.StatusOK {
+	if code, _ := h.get(t, "/api/stats"); code != http.StatusOK {
 		t.Fatalf("statistics: %d", code)
 	}
 }

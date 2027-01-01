@@ -256,7 +256,7 @@ func TestOIDCAdmin(t *testing.T) {
 			if code, b := body("/api/user"); code != wantUserCode || (code == http.StatusOK && b != wantUser) {
 				t.Fatalf("user: %d %q", code, b)
 			}
-			if code, _ := body("/api/redis"); code != wantRedis {
+			if code, _ := body("/api/stats"); code != wantRedis {
 				t.Fatalf("statistics: got %d, want %d", code, wantRedis)
 			}
 		})
