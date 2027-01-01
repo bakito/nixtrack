@@ -31,8 +31,38 @@ The image runs as the non-root user 65532.
 
 Then open http://127.0.0.1:8080. Other packages: `/?pkg=NAME`. JSON: `/api/status?pkg=NAME`.
 
-Use `-addr :8080` to reach it from other devices. There is no login, so keep it
-on a trusted network.
+Use `-addr :8080` to reach it from other devices. The listen address can also
+be set with the `NIXTRACK_ADDR` environment variable; the flag wins when both
+are given. Without the login below,
+anyone who can reach it can use it, so keep it on a trusted network.
+
+## Login (OIDC)
+
+Login is off unless `OIDC_ISSUER` is set. With it, the page and the API need a
+login at your OpenID Connect provider (Keycloak, Authentik, Dex, Google, ...).
+
+| Variable | |
+|---|---|
+| `OIDC_ISSUER` | Issuer URL, e.g. `https://id.example.org/realms/home` |
+| `OIDC_CLIENT_ID` | Client ID |
+| `OIDC_CLIENT_SECRET` | Client secret; leave empty for a public client |
+| `OIDC_REDIRECT_URL` | `https://<your host>/auth/callback`; register the same URL at the provider |
+| `OIDC_SCOPES` | Optional extra scopes, separated by spaces; `openid` is always requested |
+
+    docker run --rm -p 8080:8080 -e GITHUB_TOKEN \
+      -e OIDC_ISSUER=https://id.example.org/realms/home \
+      -e OIDC_CLIENT_ID=nixtrack -e OIDC_CLIENT_SECRET \
+      -e OIDC_REDIRECT_URL=https://nixtrack.example.org/auth/callback \
+      ghcr.io/bakito/nixtrack -addr :8080
+
+Everyone the provider lets log in to this client gets access: restrict users or
+groups at the provider. A session lasts 12 hours and is kept in a signed cookie.
+With a client secret, sessions survive restarts; without one they end when
+nixtrack restarts. `/auth/logout` ends the session in this browser only, not at
+the provider. Without a session, `/api/status` answers 401.
+
+nixtrack itself speaks plain HTTP. Put it behind a TLS-terminating proxy and use
+an `https://` redirect URL, which also marks the cookies `Secure`.
 
 `GITHUB_TOKEN` is optional; a token without any scopes is enough. Without one,
 GitHub allows 60 API calls an hour, so GitHub data is cached for 15 minutes
