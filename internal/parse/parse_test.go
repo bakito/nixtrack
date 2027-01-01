@@ -34,6 +34,20 @@ func TestRunningLog(t *testing.T) {
 	}
 }
 
+func TestFailReason(t *testing.T) {
+	for _, c := range []struct {
+		body, want string
+	}{
+		{"build command exited with status 1\n}\n})\n", "build command exited with status 1"},
+		{"Build failed: unavailable dependency\n})\n", "Build failed: unavailable dependency"},
+		{"}\n})\n", "No error message found"},
+	} {
+		if got := failReason(c.body); got != c.want {
+			t.Errorf("failReason(%q) = %q, want %q", c.body, got, c.want)
+		}
+	}
+}
+
 func TestParseQueuePositions(t *testing.T) {
 	at, total, pos := QueuePositions(testsite.QueueHTML)
 	if !at.Equal(testsite.QueueAt) || total != 28400 || len(pos) != 2 {
