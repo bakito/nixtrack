@@ -484,8 +484,26 @@ func TestRedisStats(t *testing.T) {
 	}
 	st := a.redisStats(ctx)
 	want := []TrackedPackage{{"new", t0.Add(time.Hour), 2}, {"old", t0, 0}}
-	if st.State != "up" || st.CacheKeys != 3 || st.Keys != 6 || !reflect.DeepEqual(st.Packages, want) {
+	if st.State != "up" || st.CacheKeys != 3 || st.Keys != 6 || !reflect.DeepEqual(st.Packages, want) ||
+		st.Users == nil || len(st.Users) != 0 {
 		t.Errorf("%+v", st)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	at := func(i int) time.Time { return now.Add(time.Duration(i) * time.Second) }
+	for i, u := range []struct{ user, pkg string }{
+		{"github:alice", "old"}, {"oidc:bob@example.org", "new"}, {"github:alice", "new"}, {"github:alice", "old"},
+	} {
+		if err := a.hist.searched(ctx, u.user, u.pkg, at(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	users := []TrackedUser{
+		{"alice", "github", at(3), []SearchedPackage{{"old", at(3)}, {"new", at(2)}}},
+		{"bob@example.org", "oidc", at(1), []SearchedPackage{{"new", at(1)}}},
+	}
+	// The keys of the users are not cache entries.
+	if st := a.redisStats(ctx); st.CacheKeys != 3 || st.Keys != 9 || !reflect.DeepEqual(st.Users, users) {
+		t.Errorf("users: %+v", st)
 	}
 	a.storeFailed("test", errors.New("boom"))
 	if st := a.redisStats(ctx); st.State != "up" || !st.Paused {
@@ -495,4 +513,42 @@ func TestRedisStats(t *testing.T) {
 	if st := a.redisStats(ctx); st.State != "down" || st.Error == "" || st.Packages == nil {
 		t.Errorf("Redis down: %+v", st)
 	}
+}
+
+// A search is recorded for the GitHub login and for the OIDC user of the
+// request, and for nobody without a login.
+func TestSearches(t *testing.T) {
+	mr := miniredis.RunT(t)
+	a := withRedis(t, mr)
+	h := a.routes("")
+	get := func(ctx context.Context, pkg string) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/status?pkg="+pkg, http.NoBody))
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", pkg, w.Code, w.Body)
+		}
+	}
+	gh := context.WithValue(t.Context(), ghUserKey{}, &ghUser{login: "alice", gh: a.gh})
+	oidc := func(s session) context.Context { return context.WithValue(t.Context(), oidcKey{}, &s) }
+	get(t.Context(), "kubexporter")
+	get(gh, "nosuchpackage")
+	if mr.Exists(userSeenKey) {
+		t.Fatal("recorded without a login, or a name without a package")
+	}
+	get(gh, "kubexporter")
+	get(oidc(session{Sub: "1", Name: "bob", Email: "bob@example.org"}), "kubexporter")
+	get(oidc(session{Sub: "2", Email: "carol@example.org"}), "kubexporter")
+	get(oidc(session{Sub: "3"}), "kubexporter")
+	get(context.WithValue(gh, oidcKey{}, &session{Sub: "4", Name: "dave"}), "kubexporter")
+	got := map[string]int{}
+	for _, u := range a.redisStats(t.Context()).Users {
+		got[u.Login+":"+u.Name] = len(u.Packages)
+	}
+	want := map[string]int{"github:alice": 1, "oidc:bob": 1, "oidc:carol@example.org": 1, "oidc:3": 1, "oidc:dave": 1}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("users: %v", got)
+	}
+	// Without a Redis nothing happens.
+	fake(t, false).noteSearch(gh, &Status{Package: "kubexporter", Target: "1"})
 }

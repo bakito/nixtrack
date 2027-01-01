@@ -869,6 +869,7 @@ func (a *App) routes(def string) http.Handler {
 			}
 			s = a.status(r.Context(), pkg)
 		}
+		a.noteSearch(r.Context(), s)
 		if err := json.NewEncoder(w).Encode(s); err != nil {
 			slog.Warn("writing status", "pkg", pkg, "err", err)
 		}

@@ -31,6 +31,13 @@ const (
 	histMaxPkgs  = 500                         // packages that are sampled
 	histEvery    = time.Hour                   // one sample per package in this time
 	histMaxShown = 600                         // points returned for one package
+
+	userSeenKey = storePrefix + "users:seen"  // sorted set: user by the time of the last search
+	userPkgsKey = storePrefix + "users:pkgs:" // + user; sorted set: package by the time it was last searched
+	userKeep    = 90 * 24 * time.Hour         // how long a user and a search are kept
+	userMax     = 500                         // users that are kept
+	userMaxPkgs = 100                         // packages kept for one user
+	userMaxName = 200                         // bytes of a user name
 )
 
 // store is a cache shared by all replicas.
@@ -69,6 +76,8 @@ type history interface {
 	// page again changes nothing.
 	record(ctx context.Context, at time.Time, total int, pos map[string]int) error
 	points(ctx context.Context, pkg string, since time.Time) ([]QueuePoint, error)
+	// searched notes that the logged-in user opened pkg.
+	searched(ctx context.Context, user, pkg string, now time.Time) error
 }
 
 type redisStore struct{ c *redis.Client }
@@ -258,6 +267,56 @@ func (s *redisStore) points(ctx context.Context, pkg string, since time.Time) ([
 	return out, nil
 }
 
+func (s *redisStore) searched(ctx context.Context, user, pkg string, now time.Time) error {
+	old := fmt.Sprintf("(%d", now.Add(-userKeep).Unix())
+	key := userPkgsKey + user
+	at := float64(now.Unix())
+	_, err := s.c.Pipelined(ctx, func(p redis.Pipeliner) error {
+		p.ZAdd(ctx, userSeenKey, redis.Z{Score: at, Member: user})
+		p.ZRemRangeByScore(ctx, userSeenKey, "-inf", old)
+		p.ZRemRangeByRank(ctx, userSeenKey, 0, -userMax-1) // the ones that searched longest ago
+		p.ZAdd(ctx, key, redis.Z{Score: at, Member: pkg})
+		p.ZRemRangeByScore(ctx, key, "-inf", old)
+		p.ZRemRangeByRank(ctx, key, 0, -userMaxPkgs-1)
+		p.Expire(ctx, key, userKeep)
+		return nil
+	})
+	return err
+}
+
+// visitors names the logins of a request, as they are kept in the store:
+// "github:" and the GitHub login, "oidc:" and the user name, the verified
+// address or the subject of the OIDC login. A request can have both.
+func visitors(ctx context.Context) []string {
+	var out []string
+	if u := userOf(ctx); u != nil && u.login != "" && !u.bad.Load() {
+		out = append(out, "github:"+u.login)
+	}
+	if s, ok := ctx.Value(oidcKey{}).(*session); ok {
+		for _, n := range []string{s.Name, s.Email, s.Sub} {
+			if n != "" {
+				out = append(out, "oidc:"+n[:min(len(n), userMaxName)])
+				break
+			}
+		}
+	}
+	return out
+}
+
+// noteSearch records who asked for the package of s. Without a Redis or a
+// login there is nothing to record.
+func (a *App) noteSearch(ctx context.Context, s *Status) {
+	if a.hist == nil || s.Target == "" {
+		return // no store, or nothing that is known to be a package
+	}
+	now := time.Now()
+	for _, who := range visitors(ctx) {
+		a.histDo(ctx, "searched", func(ctx context.Context) error {
+			return a.hist.searched(ctx, who, s.Package, now)
+		})
+	}
+}
+
 // histDo runs one call to the history with the timeout and the pause of the
 // store. It reports whether the call was made and worked.
 func (a *App) histDo(ctx context.Context, op string, fn func(context.Context) error) bool {
@@ -393,6 +452,22 @@ type RedisStats struct {
 	CacheKeys int64 `json:"cacheKeys"` // cache entries of nixtrack
 	// Packages are the ones of the queue history, last opened first.
 	Packages []TrackedPackage `json:"packages"`
+	// Users are the logged-in users that searched, the last one first.
+	Users []TrackedUser `json:"users"`
+}
+
+// TrackedUser is a logged-in user and the packages they searched, the last
+// one first.
+type TrackedUser struct {
+	Name     string            `json:"name"`
+	Login    string            `json:"login"` // github or oidc
+	Seen     time.Time         `json:"seen"`  // the last search
+	Packages []SearchedPackage `json:"packages"`
+}
+
+type SearchedPackage struct {
+	Name string    `json:"name"`
+	At   time.Time `json:"at"`
 }
 
 type TrackedPackage struct {
@@ -403,7 +478,7 @@ type TrackedPackage struct {
 
 // stats reads the figures of the Redis and of what nixtrack keeps in it.
 func (s *redisStore) stats(ctx context.Context) (*RedisStats, error) {
-	st := &RedisStats{State: "up", Packages: []TrackedPackage{}}
+	st := &RedisStats{State: "up", Packages: []TrackedPackage{}, Users: []TrackedUser{}}
 	info, err := s.c.Info(ctx).Result()
 	if err != nil {
 		return nil, err
@@ -433,7 +508,7 @@ func (s *redisStore) stats(ctx context.Context) (*RedisStats, error) {
 			return nil, err
 		}
 		for _, k := range keys {
-			if !strings.HasPrefix(k, storePrefix+"hist:") {
+			if !strings.HasPrefix(k, storePrefix+"hist:") && !strings.HasPrefix(k, storePrefix+"users:") {
 				st.CacheKeys++
 			}
 		}
@@ -464,7 +539,36 @@ func (s *redisStore) stats(ctx context.Context) (*RedisStats, error) {
 	for i, z := range seen {
 		st.Packages = append(st.Packages, TrackedPackage{names[i], time.Unix(int64(z.Score), 0).UTC(), counts[i].Val()})
 	}
-	return st, nil
+	return st, s.userStats(ctx, st, time.Now())
+}
+
+// userStats adds the users and their searches to st.
+func (s *redisStore) userStats(ctx context.Context, st *RedisStats, now time.Time) error {
+	users, err := s.c.ZRevRangeByScoreWithScores(ctx, userSeenKey, &redis.ZRangeBy{
+		Min: strconv.FormatInt(now.Add(-userKeep).Unix(), 10), Max: "+inf",
+	}).Result()
+	if err != nil || len(users) == 0 {
+		return err
+	}
+	pkgs := make([]*redis.ZSliceCmd, len(users))
+	_, err = s.c.Pipelined(ctx, func(p redis.Pipeliner) error {
+		for i, z := range users {
+			pkgs[i] = p.ZRevRangeWithScores(ctx, userPkgsKey+fmt.Sprint(z.Member), 0, -1)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for i, z := range users {
+		login, name, _ := strings.Cut(fmt.Sprint(z.Member), ":")
+		u := TrackedUser{Name: name, Login: login, Seen: time.Unix(int64(z.Score), 0).UTC(), Packages: []SearchedPackage{}}
+		for _, p := range pkgs[i].Val() {
+			u.Packages = append(u.Packages, SearchedPackage{fmt.Sprint(p.Member), time.Unix(int64(p.Score), 0).UTC()})
+		}
+		st.Users = append(st.Users, u)
+	}
+	return nil
 }
 
 // redisStats is the answer of the statistics view. It asks the Redis even
@@ -472,7 +576,7 @@ func (s *redisStore) stats(ctx context.Context) (*RedisStats, error) {
 // what is wrong.
 func (a *App) redisStats(ctx context.Context) *RedisStats {
 	if a.redis == nil {
-		return &RedisStats{State: "off", Packages: []TrackedPackage{}}
+		return &RedisStats{State: "off", Packages: []TrackedPackage{}, Users: []TrackedUser{}}
 	}
 	paused := time.Now().UnixNano() < a.storeDown.Load()
 	ctx, cancel := context.WithTimeout(ctx, 3*storeTimeout)
@@ -480,7 +584,13 @@ func (a *App) redisStats(ctx context.Context) *RedisStats {
 	st, err := a.redis.stats(ctx)
 	if err != nil {
 		slog.Warn("Redis statistics failed", "err", err)
-		return &RedisStats{State: "down", Error: err.Error(), Paused: paused, Packages: []TrackedPackage{}}
+		return &RedisStats{
+			State:    "down",
+			Error:    err.Error(),
+			Paused:   paused,
+			Packages: []TrackedPackage{},
+			Users:    []TrackedUser{},
+		}
 	}
 	st.Paused = paused
 	return st
