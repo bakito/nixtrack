@@ -2,6 +2,8 @@ version: '3'
 
 vars:
   IMAGE: ghcr.io/bakito/nixtrack
+  # renovate: datasource=go depName=golang.org/x/vuln
+  GOVULNCHECK_VERSION: v1.11.0
 
 tasks:
   default:
@@ -22,6 +24,11 @@ tasks:
     desc: Audit the GitHub workflows with zizmor
     cmds:
       - zizmor --pedantic .github/
+
+  vuln:
+    desc: Check the code and its dependencies for known vulnerabilities
+    cmds:
+      - go run golang.org/x/vuln/cmd/govulncheck@{{.GOVULNCHECK_VERSION}} ./...
 
   test:
     desc: Run the tests

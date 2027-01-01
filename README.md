@@ -16,7 +16,7 @@ the queue and log index pages.
 `-pkg` is optional. Without it the page starts empty and waits for a package name.
 
 With [Task](https://taskfile.dev) (included in the devbox environment):
-`task lint`, `task test`, `task build`, `task run -- -pkg kubexporter`.
+`task lint`, `task test`, `task vuln`, `task build`, `task run -- -pkg kubexporter`.
 
 Container image, built with [ko](https://ko.build) into the local Docker daemon:
 
@@ -37,6 +37,11 @@ Use `-addr :8080` to reach it from other devices. The listen address can also
 be set with the `NIXTRACK_ADDR` environment variable; the flag wins when both
 are given. Without the login below,
 anyone who can reach it can use it, so keep it on a trusted network.
+
+`/api/status` allows each client 30 requests at once and then one every two
+seconds; beyond that it answers 429. A client is a GitHub login, or else a
+remote address, so behind a reverse proxy all visitors without a GitHub login
+share one allowance. The cache holds at most 5000 entries, about 100 packages.
 
 ## Login (OIDC)
 

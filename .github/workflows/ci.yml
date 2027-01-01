@@ -37,5 +37,8 @@ jobs:
       - name: Test
         run: devbox run task test
 
+      - name: Check for known vulnerabilities
+        run: devbox run task vuln
+
       - name: Build
         run: devbox run task build

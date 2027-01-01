@@ -121,7 +121,9 @@ func parseIndex(body, base string) []Run {
 func atoi(s string) int { n, _ := strconv.Atoi(s); return n }
 
 // parseLog classifies one bot log, using the messages in nixpkgs-update's Update.hs.
-func parseLog(r *Run, body string, now time.Time) {
+// A log that fits no message is "failed"; the caller knows whether it is
+// still being written.
+func parseLog(r *Run, body string) {
 	if o, n := diffOldRe.FindStringSubmatch(body), diffNewRe.FindStringSubmatch(body); o != nil && n != nil {
 		r.Old, r.New = o[1], n[1]
 	} else if m := arrowRe.FindStringSubmatch(body); m != nil {
@@ -141,8 +143,6 @@ func parseLog(r *Run, body string, now time.Time) {
 		r.Outcome, r.PR = "pr", atoi(all[len(all)-1][1])
 	case has("The diff was empty after rewrites"), has("Package version did not change"):
 		r.Outcome, r.Reason = "current", "No newer version found"
-	case now.Sub(r.Time) < 30*time.Minute:
-		r.Outcome, r.Reason = "running", "Log is still being written"
 	default:
 		r.Outcome, r.Reason = "failed", failReason(body)
 	}
