@@ -58,7 +58,7 @@ table{border-collapse:collapse;font-variant-numeric:tabular-nums}th,td{text-alig
 <section class="band" id="qs" hidden><div class="in"><h2>Queue position</h2><p id="qr" aria-live="polite"></p><div id="qc"></div><p class="m" id="qn"></p>
 <details><summary>Show as table</summary><div id="qt"></div></details></div></section>
 <section class="band runs"><div class="in"><h2>Bot runs</h2><div id="ru"></div></div></section>
-<section class="band" id="rs"><div class="in"><div class="two"><div><h2>Redis</h2><div id="rv"></div></div>
+<section class="band" id="rs"><div class="in"><div class="two"><div><h2>Backend</h2><div id="rv"></div></div>
 <div><h2>Queue history</h2><div id="rp"></div></div></div><h2 class="n">Searches of logged-in users</h2><div id="rw"></div><p class="m" id="ra"></p></div></section>
 <section class="band"><div class="in"><h2>Pull requests</h2><div id="pr"></div><p class="m" id="at"></p></div></section></main>
 <footer class="band"><div class="in"><a href="https://github.com/bakito/nixtrack" target="_blank" rel="noopener"><svg aria-hidden="true"><use href="#mark"/></svg>nixtrack on GitHub</a></div></footer>
@@ -155,7 +155,7 @@ async function stats(n){
  const kind={github:'GitHub',oidc:'OIDC'};
  ut.append(tr('th','User','Login','Last search',el('th','l','Packages, last searched first')),...us.map(u=>tr('td',u.name,kind[u.login]||u.login,when(u.seen),list(u))));
  $('rw').replaceChildren(...(us.length?[ut]:[el('p','m',d.state==='up'?'No search of a logged-in user is recorded yet.':'Not available')]));
- $('ra').textContent='Checked '+new Date().toLocaleString()+'. The counters are those of the Redis since it started.';
+ $('ra').textContent='Checked '+new Date().toLocaleString()+'. The counters are those of the Backend since it started.';
 }
 async function load(){
  const n=++seq;let d;
