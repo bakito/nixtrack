@@ -82,9 +82,10 @@ tasks:
     desc: Start the local Redis of the devbox environment in the background (127.0.0.1:6379)
     cmds:
       - devbox services up redis -b
-      - timeout 15 sh -c 'until redis-cli -p {{.REDIS_PORT}} ping >/dev/null 2>&1; do sleep 0.2; done'
+      # redis-cli comes from devbox run, so this also works outside of a devbox shell.
+      - devbox run -q -- timeout 15 sh -c 'until redis-cli -p {{.REDIS_PORT}} ping >/dev/null 2>&1; do sleep 0.2; done'
     status:
-      - redis-cli -p {{.REDIS_PORT}} ping
+      - devbox run -q -- redis-cli -p {{.REDIS_PORT}} ping
 
   redis-stop:
     desc: Stop the local Redis
