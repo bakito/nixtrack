@@ -17,55 +17,23 @@ for the optional Redis.
 
 `-pkg` is optional. Without it the page starts empty and waits for a package name.
 
-## Development
-
-The [devbox](https://www.jetify.com/devbox) environment has the pinned tools:
-Go, [Task](https://taskfile.dev), golangci-lint, ko, zizmor and a Redis. Enter
-it with `devbox shell`, or put `devbox run --` in front of a command.
-
-| Task | |
-|---|---|
-| `task` | Lint, test and build |
-| `task lint` | Format and lint the code, audit the workflows |
-| `task lint-fix` | Format the code and fix the lint findings that can be fixed automatically |
-| `task test` | Run the tests; they need no Redis |
-| `task vuln` | Check the code and its dependencies for known vulnerabilities |
-| `task build` | Build the `nixtrack` binary |
-| `task run -- -pkg kubexporter` | Run the app; Redis only if `NIXTRACK_REDIS_URL` is set |
-| `task dev -- -pkg kubexporter` | Run the app with the local Redis, which it starts if needed |
-| `task dev REDIS=off -- -pkg kubexporter` | The same without Redis; it is not started |
-| `task redis`, `task redis-stop` | Start the local Redis in the background, stop it |
-| `task image`, `task image-push` | Build the container image locally, or build and push it |
-
-The local Redis listens on `127.0.0.1:6379`, is configured in
-`devbox.d/redis/redis.conf` and keeps its data under `.devbox/`, so the
-[queue history](#queue-history) survives between runs. `REDIS=off` does not
-stop a Redis that is already running. The Redis tasks use `devbox services`, so
-they need the `devbox` command.
-
-The code is `main.go`, which reads the flags and the environment and puts the
-parts together, and the packages under `internal/`:
-
-| Package | |
-|---|---|
-| `track` | Reads where a package is in its update cycle and derives the five stages; queue history and searches |
-| `parse` | Parses the queue page, the log index, the bot logs, `package.nix` and `all-packages.nix`; compares versions |
-| `cache` | The cache in memory, with the Redis behind it |
-| `store` | The Redis: shared cache, queue history, searches of logged-in users, statistics |
-| `login` | The OIDC login, the login with GitHub, and who is an admin |
-| `web` | The page (`index.html`, `static/`), its API, the health checks, the request limit and the security headers |
-| `testsite` | Stands in for the sites nixtrack reads, for the tests |
-
 ## Running
 
-Container image, built with [ko](https://ko.build) into the local Docker daemon:
+The published image is on GitHub Container Registry (GHCR) at
+`ghcr.io/bakito/nixtrack`. Pull and run the latest release:
+
+    docker pull ghcr.io/bakito/nixtrack:latest
+    docker run --rm -p 8080:8080 -e GITHUB_TOKEN ghcr.io/bakito/nixtrack:latest -addr :8080
+
+Each release is also published with its version tag, such as
+`ghcr.io/bakito/nixtrack:v0.1.0`; use a version tag to pin a deployment.
+Images are built for `linux/amd64` and `linux/arm64`.
+
+To build the image yourself with [ko](https://ko.build) into the local Docker
+daemon:
 
     task image
-    docker run --rm -p 8080:8080 -e GITHUB_TOKEN ghcr.io/bakito/nixtrack -addr :8080
-
-Released images are on ghcr.io, for `linux/amd64` and `linux/arm64`:
-
-    docker run --rm -p 8080:8080 -e GITHUB_TOKEN ghcr.io/bakito/nixtrack -addr :8080
+    docker run --rm -p 8080:8080 -e GITHUB_TOKEN ghcr.io/bakito/nixtrack:latest -addr :8080
 
 The image runs as the non-root user 65532.
 
@@ -84,27 +52,6 @@ remote address, so behind a reverse proxy all visitors without a GitHub login
 share one allowance. The cache in memory holds at most 5000 entries, about 100
 packages; it is lost on a restart unless there is a [Redis cache](#redis-cache).
 
-## Health checks
-
-Both are answered without a login.
-
-| Path | |
-|---|---|
-| `/healthz` | 200 and `ok` while nixtrack serves requests: the liveness check |
-| `/readyz` | 200 and `{"redis":"off","status":"ok"}`: the readiness check. `redis` is `off`, `up` or `down` |
-
-A Redis that is down does not make nixtrack unready, as it works without it;
-`/readyz` only reports it.
-
-The image has no shell and no curl, so nixtrack can ask itself: `nixtrack
--health` requests `/healthz` from the nixtrack listening on `-addr` (or
-`NIXTRACK_ADDR`) and exits with 0 or 1. In a compose file:
-
-    healthcheck:
-      test: ["CMD", "/ko-app/nixtrack", "-health"]
-      interval: 30s
-      timeout: 6s
-
 ## Configuration
 
 Everything is optional.
@@ -115,11 +62,47 @@ Everything is optional.
 | `-pkg` | Package shown when none is asked for |
 | `-health` | Do not serve: check a running nixtrack, see [Health checks](#health-checks) |
 | `GITHUB_TOKEN` | Token for the GitHub API, see [below](#login-with-github) |
-| `OIDC_*` | [Login (OIDC)](#login-oidc) |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GITHUB_REDIRECT_URL` | [Login with GitHub](#login-with-github) |
+| `OIDC_*` | [Login (OIDC)](#login-oidc) |
 | `NIXTRACK_REDIS_URL` | [Redis cache](#redis-cache) and [queue history](#queue-history) |
 | `NIXTRACK_ADMINS` | Who may see the [Redis statistics](#statistics-view) |
 | `-open-admin`, `NIXTRACK_OPEN_ADMIN=true` | Without a login: show the [Redis statistics](#statistics-view) to everyone |
+
+## Login with GitHub
+
+Off unless `GITHUB_CLIENT_ID` is set. It adds a "Log in with GitHub" link to
+the page. For someone who is logged in, nixtrack reads GitHub with that person's
+own token and rate limit instead of `GITHUB_TOKEN`, and GitHub data is cached
+for 3 minutes.
+
+When GitHub login is enabled without OIDC, it is required: the page only shows
+the login link, and `/api/status` answers 401 until someone logs in. Any GitHub
+account can log in, so this keeps anonymous visitors out but does not limit
+access to particular people; use the OIDC login for that.
+
+Create an [OAuth app](https://github.com/settings/developers) with the callback
+URL below, then set:
+
+| Variable | |
+|---|---|
+| `GITHUB_CLIENT_ID` | Client ID of the OAuth app |
+| `GITHUB_CLIENT_SECRET` | Client secret |
+| `GITHUB_REDIRECT_URL` | `https://<your host>/auth/github/callback`; the app's callback URL |
+
+No scopes are requested, so the token can only read public data. It is stored
+nowhere but in an encrypted cookie in the user's browser, for 30 days. Fetched
+data stays in the cache shared by all visitors; it is all public. If GitHub
+stops accepting the token, the login ends; where the login is optional, the
+server's own access is used again. Logging out removes the cookie; the authorization itself can be revoked
+in the GitHub settings under Applications.
+
+nixtrack itself speaks plain HTTP. Put it behind a TLS-terminating proxy and use
+an `https://` redirect URL, which also marks the cookies `Secure`.
+
+`GITHUB_TOKEN` is optional; a token without any scopes is enough. Without one
+(and without a GitHub login),
+GitHub allows 60 API calls an hour, so GitHub data is cached for 15 minutes
+(3 minutes with a token). That covers one or two packages.
 
 ## Login (OIDC)
 
@@ -146,44 +129,8 @@ With a client secret, sessions survive restarts; without one they end when
 nixtrack restarts. `/auth/logout` ends the session in this browser only, not at
 the provider. Without a session, `/api/status` answers 401.
 
-## Login with GitHub
-
-Off unless `GITHUB_CLIENT_ID` is set. It adds a "Log in with GitHub" link to
-the page. For someone who is logged in, nixtrack reads GitHub with that person's
-own token and rate limit instead of `GITHUB_TOKEN`, and GitHub data is cached
-for 3 minutes.
-
-Without the OIDC login, the GitHub login is required: the page only shows the
-login link, and `/api/status` answers 401 until someone logs in. Any GitHub
-account can log in, so this keeps anonymous visitors out but does not limit
-access to particular people; use the OIDC login for that.
-
-Create an [OAuth app](https://github.com/settings/developers) with the callback
-URL below, then set:
-
-| Variable | |
-|---|---|
-| `GITHUB_CLIENT_ID` | Client ID of the OAuth app |
-| `GITHUB_CLIENT_SECRET` | Client secret |
-| `GITHUB_REDIRECT_URL` | `https://<your host>/auth/github/callback`; the app's callback URL |
-
-No scopes are requested, so the token can only read public data. It is stored
-nowhere but in an encrypted cookie in the user's browser, for 30 days. Fetched
-data stays in the cache shared by all visitors; it is all public. If GitHub
-stops accepting the token, the login ends; where the login is optional, the
-server's own access is used again. Logging out removes the cookie; the authorization itself can be revoked
-in the GitHub settings under Applications.
-
-With both logins configured, the OIDC login comes first and is the one that
-is required; the GitHub login is then optional.
-
-nixtrack itself speaks plain HTTP. Put it behind a TLS-terminating proxy and use
-an `https://` redirect URL, which also marks the cookies `Secure`.
-
-`GITHUB_TOKEN` is optional; a token without any scopes is enough. Without one
-(and without a GitHub login),
-GitHub allows 60 API calls an hour, so GitHub data is cached for 15 minutes
-(3 minutes with a token). That covers one or two packages.
+With both logins configured, the OIDC login is required and the GitHub login is
+optional.
 
 ## Redis cache
 
@@ -281,8 +228,8 @@ their searches are recorded.
 ### Statistics view
 
 Off unless `NIXTRACK_ADMINS` is set (or `-open-admin`, see below): names of people, separated by commas or
-spaces. It needs the [OIDC login](#login-oidc) or the
-[login with GitHub](#login-with-github), as that is where the names come from;
+spaces. It needs the [login with GitHub](#login-with-github) or the
+[OIDC login](#login-oidc), as that is where the names come from;
 nixtrack does not start with admins and without a login.
 
     -e NIXTRACK_ADMINS=alice,bob@example.org
@@ -327,19 +274,65 @@ They are the ones the login gave, kept in its cookie: up to 30 days for GitHub,
 in again, as sessions from before this version only know the `sub`. Taking a
 name out of `NIXTRACK_ADMINS` works at the next start.
 
-## Release
+## Health checks
 
-Pushing a `v*` tag runs `.github/workflows/release.yml`. It runs the tests,
-pushes `ghcr.io/bakito/nixtrack:<tag>` and `:latest`, fails if the image would
-run as root, and attaches a build provenance attestation.
+Both are answered without a login.
 
-    git tag v0.1.0 && git push origin v0.1.0
+| Path | |
+|---|---|
+| `/healthz` | 200 and `ok` while nixtrack serves requests: the liveness check |
+| `/readyz` | 200 and `{"redis":"off","status":"ok"}`: the readiness check. `redis` is `off`, `up` or `down` |
 
-Verify an image:
+A Redis that is down does not make nixtrack unready, as it works without it;
+`/readyz` only reports it.
 
-    gh attestation verify oci://ghcr.io/bakito/nixtrack:v0.1.0 --repo bakito/nixtrack
+The image has no shell and no curl, so nixtrack can ask itself: `nixtrack
+-health` requests `/healthz` from the nixtrack listening on `-addr` (or
+`NIXTRACK_ADDR`) and exits with 0 or 1. In a compose file:
 
-Audit the workflow with `task zizmor`.
+    healthcheck:
+      test: ["CMD", "/ko-app/nixtrack", "-health"]
+      interval: 30s
+      timeout: 6s
+
+## Development
+
+The [devbox](https://www.jetify.com/devbox) environment has the pinned tools:
+Go, [Task](https://taskfile.dev), golangci-lint, ko, zizmor and a Redis. Enter
+it with `devbox shell`, or put `devbox run --` in front of a command.
+
+| Task | |
+|---|---|
+| `task` | Lint, test and build |
+| `task lint` | Format and lint the code, audit the workflows |
+| `task lint-fix` | Format the code and fix the lint findings that can be fixed automatically |
+| `task test` | Run the tests; they need no Redis |
+| `task vuln` | Check the code and its dependencies for known vulnerabilities |
+| `task build` | Build the `nixtrack` binary |
+| `task run -- -pkg kubexporter` | Run the app; Redis only if `NIXTRACK_REDIS_URL` is set |
+| `task dev -- -pkg kubexporter` | Run the app with the local Redis, which it starts if needed |
+| `task dev REDIS=off -- -pkg kubexporter` | The same without Redis; it is not started |
+| `task redis`, `task redis-stop` | Start the local Redis in the background, stop it |
+| `task image`, `task image-push` | Build the container image locally, or build and push it |
+
+The local Redis listens on `127.0.0.1:6379`, is configured in
+`devbox.d/redis/redis.conf` and keeps its data under `.devbox/`, so the
+[queue history](#queue-history) survives between runs. `REDIS=off` does not
+stop a Redis that is already running. The Redis tasks use `devbox services`, so
+they need the `devbox` command.
+
+The code is `main.go`, which reads the flags and the environment and puts the
+parts together, and the packages under `internal/`:
+
+| Package | |
+|---|---|
+| `track` | Reads where a package is in its update cycle and derives the five stages; queue history and searches |
+| `parse` | Parses the queue page, the log index, the bot logs, `package.nix` and `all-packages.nix`; compares versions |
+| `cache` | The cache in memory, with the Redis behind it |
+| `store` | The Redis: shared cache, queue history, searches of logged-in users, statistics |
+| `login` | The login with GitHub, the OIDC login, and who is an admin |
+| `web` | The page (`index.html`, `static/`), its API, the health checks, the request limit and the security headers |
+| `testsite` | Stands in for the sites nixtrack reads, for the tests |
 
 ## Sources
 
@@ -356,3 +349,17 @@ A package needs a file of its own with a literal `version = "..."`: the one in
 defined in another way, such as `python3` or those of a package set like
 `python3Packages`, are not supported.
 The expected run date is the last run plus the queue's cycle time: an estimate.
+
+## Release
+
+Pushing a `v*` tag runs `.github/workflows/release.yml`. It runs the tests,
+pushes `ghcr.io/bakito/nixtrack:<tag>` and `:latest`, fails if the image would
+run as root, and attaches a build provenance attestation.
+
+    git tag v0.1.0 && git push origin v0.1.0
+
+Verify an image:
+
+    gh attestation verify oci://ghcr.io/bakito/nixtrack:v0.1.0 --repo bakito/nixtrack
+
+Audit the workflow with `task zizmor`.
