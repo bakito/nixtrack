@@ -237,14 +237,20 @@ func openPR(list, attr, version string) int {
 
 func failReason(body string) string {
 	lines := strings.Split(strings.TrimSpace(body), "\n")
-	for _, want := range []string{"requires go >=", "hash mismatch", "error:", "Error"} {
+	for _, want := range []string{"requires go >=", "hash mismatch", "error", "failed", "exception", "panic"} {
 		for _, l := range lines {
-			if strings.Contains(l, want) {
+			if strings.Contains(strings.ToLower(l), want) {
 				return clip(l)
 			}
 		}
 	}
-	return clip(lines[len(lines)-1])
+	for i := len(lines) - 1; i >= 0; i-- {
+		l := strings.TrimSpace(lines[i])
+		if strings.Trim(l, "{}()[],:;") != "" {
+			return clip(l)
+		}
+	}
+	return "No error message found"
 }
 
 func clip(s string) string {
