@@ -435,8 +435,9 @@ func (a *Tracker) runs(ctx context.Context, pkg string) ([]parse.Run, error) {
 		}
 		wg.Go(func() {
 			// Only the parsed run is kept, not the log. The modification time is
-			// in the key, so a log that was written to again is read again.
-			key := fmt.Sprintf("run:%s@%d", runs[i].URL, runs[i].Time.Unix())
+			// in the key, so a log that was written to again is read again. The
+			// number in it goes up when parse.Log reads a log in another way.
+			key := fmt.Sprintf("run3:%s@%d", runs[i].URL, runs[i].Time.Unix())
 			r, err := cache.Memo(ctx, a.cache, key, ttl, func() (parse.Run, error) {
 				body, err := a.fetch(ctx, runs[i].URL, "")
 				if err != nil {

@@ -31,7 +31,7 @@ type Run struct {
 	Date    string    `json:"date"`
 	Time    time.Time `json:"time"`
 	URL     string    `json:"url"`
-	Outcome string    `json:"outcome"` // pr, current, waiting, failed, running, unknown
+	Outcome string    `json:"outcome"` // pr, current, waiting, skipped, failed, running, unknown
 	Old     string    `json:"old,omitempty"`
 	New     string    `json:"new,omitempty"`
 	PR      int       `json:"pr,omitempty"`
@@ -45,7 +45,12 @@ var (
 	prRe = regexp.MustCompile(
 		`(?m)^(?:\S+ )?https://(?:api\.github\.com/repos|github\.com)/NixOS/nixpkgs/pulls?/(\d+)\s*$`,
 	)
-	anyPRRe   = regexp.MustCompile(`NixOS/nixpkgs/(?:pull|pulls|issues)/(\d+)`)
+	// One entry of the list under "There might already be an open PR".
+	openPRRe = regexp.MustCompile(
+		`(?m)^- (.*)\n\s*URL "?https://(?:api\.github\.com/repos|github\.com)/NixOS/nixpkgs/(?:pull|pulls|issues)/(\d+)`,
+	)
+	attrRe    = regexp.MustCompile(`(?m)^attrpath: (\S+)`)
+	tagRe     = regexp.MustCompile(`^(?:\[[^\]]*\]\s*)+`)
 	diffOldRe = regexp.MustCompile(`(?m)^-\s*version = "([^"]+)"`)
 	diffNewRe = regexp.MustCompile(`(?m)^\+\s*version = "([^"]+)"`)
 	arrowRe   = regexp.MustCompile(`(?:^|[\s"'(])v?(\d+\.[\w.+-]*\w)["']? (?:->|→) ["']?v?(\d+\.[\w.+-]*\w)`)
@@ -168,8 +173,9 @@ func Log(r *Run, body string) {
 	case has("There might already be an open PR"), has("An auto update branch exists with an equal or greater version"):
 		r.Outcome, r.Reason = "waiting", "An update PR or branch already exists"
 		if i := strings.Index(body, "There might already be an open PR"); i >= 0 {
-			if m := anyPRRe.FindStringSubmatch(body[i:]); m != nil {
-				r.PR = atoi(m[1])
+			if r.PR = openPR(body[i:], first(attrRe, body), r.New); r.PR == 0 {
+				// Not waiting for anything: the bot took other PRs for this one.
+				r.Outcome, r.Reason = "skipped", "The bot found only PRs of other packages"
 			}
 		}
 	case has("Successfully finished processing") && prRe.MatchString(body):
@@ -180,6 +186,53 @@ func Log(r *Run, body string) {
 	default:
 		r.Outcome, r.Reason = "failed", failReason(body)
 	}
+}
+
+// openPR picks the PR of the package from the list the bot prints when it
+// skips an update. The list is a search by name, so for a short name such as
+// go it is mostly, or only, PRs of other packages. A PR counts when its title
+// names the package, or a versioned attribute of it (go_1_27) together with
+// the new version. A backport is taken only when there is nothing else.
+// 0 means that none of the PRs is for the package.
+func openPR(list, attr, version string) int {
+	if attr == "" {
+		return 0
+	}
+	hasVer, err := regexp.Compile(`(?:^|[^\w.])v?` + regexp.QuoteMeta(version) + `(?:$|[^\w.])`)
+	if err != nil {
+		return 0
+	}
+	pr, backport := 0, 0
+	for _, m := range openPRRe.FindAllStringSubmatch(list, -1) {
+		title := tagRe.ReplaceAllString(m[1], "")
+		names, rest, ok := strings.Cut(title, ":")
+		if !ok {
+			continue
+		}
+		for n := range strings.SplitSeq(names, ",") {
+			n = strings.TrimSpace(n)
+			versioned := false
+			if suffix, found := strings.CutPrefix(n, attr); found && suffix != "" {
+				versioned = (suffix[0] == '_' || suffix[0] >= '0' && suffix[0] <= '9') &&
+					version != "" && hasVer.MatchString(rest)
+			}
+			if n != attr && !versioned {
+				continue
+			}
+			switch {
+			case strings.Contains(strings.ToLower(m[1]), "backport"):
+				if backport == 0 {
+					backport = atoi(m[2])
+				}
+			case pr == 0:
+				pr = atoi(m[2])
+			}
+		}
+	}
+	if pr == 0 {
+		return backport
+	}
+	return pr
 }
 
 func failReason(body string) string {

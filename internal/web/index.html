@@ -69,7 +69,7 @@ const el=(t,c,x,u)=>{const e=document.createElement(t);if(c)e.className=c;
 const row=(c,...k)=>{const e=el('div',c);e.append(...k);return e};
 const day=d=>new Date(d).toLocaleDateString(undefined,{day:'numeric',month:'short',year:'numeric'});
 const put=(id,list,none)=>$(id).replaceChildren(...(list.length?list:[el('p','m',none)]));
-const out={pr:['Opened PR','g'],current:['Already current','m'],waiting:['PR already open','w'],failed:['Failed','b'],running:['Running','w'],unknown:['Log not read','m']};
+const out={pr:['Opened PR','g'],current:['Already current','m'],waiting:['PR already open','w'],skipped:['Skipped','m'],failed:['Failed','b'],running:['Running','w'],unknown:['Log not read','m']};
 let pkg=new URLSearchParams(location.search).get('pkg')||'',seq=0,admin=false,view=new URLSearchParams(location.search).get('view')||'';
 const page=(x,u,t)=>{const a=document.createElement('a');a.href=u;a.textContent=x;a.title=t;return a};
 const idle=()=>{document.title='Nixpkgs update tracker';$('h').textContent='Nixpkgs update tracker';$('sum').textContent='Enter a package name to see where it is in its update cycle.';$('st').replaceChildren();$('err').replaceChildren();$('m').hidden=true;qh=[]};

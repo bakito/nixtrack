@@ -111,6 +111,11 @@ func derive(s *Status) {
 			bot.State, bot.Text = "done", "Built, PR opened"
 		case "waiting":
 			bot.State, bot.Text = "done", "PR already existed"
+		case "skipped":
+			bot.State, bot.Text = "pending", "Skipped by the bot"
+			if inMaster {
+				bot.State, bot.Text = "done", "Skipped, updated another way"
+			}
 		case "running":
 			bot.State, bot.Text = "active", "Running"
 		default:
