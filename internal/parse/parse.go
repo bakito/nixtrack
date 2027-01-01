@@ -6,6 +6,7 @@ package parse
 import (
 	"cmp"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -244,8 +245,8 @@ func failReason(body string) string {
 			}
 		}
 	}
-	for i := len(lines) - 1; i >= 0; i-- {
-		l := strings.TrimSpace(lines[i])
+	for _, line := range slices.Backward(lines) {
+		l := strings.TrimSpace(line)
 		if strings.Trim(l, "{}()[],:;") != "" {
 			return clip(l)
 		}
