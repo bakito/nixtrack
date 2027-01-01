@@ -20,6 +20,12 @@ tasks:
       - golangci-lint run ./...
       - task: zizmor
 
+  lint-fix:
+    desc: Format the code and fix what golangci-lint can fix itself
+    cmds:
+      - golangci-lint fmt
+      - golangci-lint run --fix ./...
+
   zizmor:
     desc: Audit the GitHub workflows with zizmor
     cmds:
