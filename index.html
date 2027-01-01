@@ -59,12 +59,13 @@ async function load(){
  document.title=d.package+' update tracker';
  const now=(d.stages||[]).find(s=>s.state!=='done');
  $('h').textContent=!d.target?d.package+': no version found':d.master===d.target?`${d.package} ${d.target}`:`${d.package} ${d.master||'?'} → ${d.target}`;
- $('sum').textContent=!d.target?'No version could be read. Only packages under pkgs/by-name are supported; see the errors below.':now?`${now.title}: ${now.text}${now.detail?'. '+now.detail:''}`:'This version is in all unstable channels. Nothing is pending.';
+ $('sum').textContent=!d.target?'No version could be read. Only packages under pkgs/by-name are supported; see the errors below.':now?now.title+': ':'This version is in all unstable channels. Nothing is pending.';
+ if(d.target&&now)$('sum').append(el('span','',now.text,now.url),now.detail?'. '+now.detail:'');
  $('st').replaceChildren(...(d.stages||[]).map(s=>{const e=el('li','s '+s.state);e.append(el('small','',s.title),el('b','',s.text,s.url));if(s.detail)e.append(el('p','',s.detail));return e}));
  $('err').replaceChildren(...Object.entries(d.errors).map(([k,v])=>el('p','',`${k}: ${v}`)));
  put('ch',(d.channels||[]).map(c=>row('r',el('span','',c.name),el('span',c.reached?'g':'m',c.version?c.version+(c.reached?' (up to date)':''):c.error))),'No data');
  put('hy',d.builds.map(b=>row('r',el('span','',b.system),b.error||b.missing?el('span','m',b.error||'No build found',b.url):el('span',b.ok?'g':'b',`${b.name}: ${b.ok?'succeeded':'failed (status '+b.status+')'}, ${day(b.time*1000)}`,b.url))),'No data');
- put('ru',d.runs.slice().reverse().map(r=>{const o=out[r.outcome]||out.unknown;return row('run',el('span','',r.date,r.url),el('span',o[1],o[0]+(r.pr?' #'+r.pr:'')),el('span','m',[r.new&&`${r.old} → ${r.new}`,r.outcome!=='current'&&r.reason].filter(Boolean).join(': ')))}),'No runs found');
+ put('ru',d.runs.slice().reverse().map(r=>{const o=out[r.outcome]||out.unknown;return row('run',el('span','',r.date,r.url),el('span',o[1],o[0]+(r.pr?' #'+r.pr:''),r.pr&&'https://github.com/NixOS/nixpkgs/pull/'+r.pr),el('span','m',[r.new&&`${r.old} → ${r.new}`,r.outcome!=='current'&&r.reason].filter(Boolean).join(': ')))}),'No runs found');
  put('pr',d.prs.map(p=>row('r',el('span','',`#${p.number} ${p.title}`,p.url),el('span',p.state==='merged'?'g':p.state==='open'?'w':'b',`${p.state} ${day(p.merged||p.created)}`))),'No pull requests found');
  $('at').textContent='Checked '+new Date(d.checked).toLocaleString()+(d.queue?`. Queue page from ${d.queue.updated}, cycle time ${d.queue.cycleDays} days.`:'');
 }
