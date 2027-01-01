@@ -309,7 +309,8 @@ and `NIXTRACK_ADMINS`.
 An admin gets a "Stats" link at the top of the page. The view, also at
 `/?view=stats`, shows:
 
-- whether the Redis answers, its version, uptime and clients,
+- whether the Redis answers, what it is (Redis, Valkey or another server that
+  speaks the protocol), its version, uptime and clients,
 - memory in use, the limit and what happens when it is full,
 - the number of keys and of nixtrack's cache entries,
 - lookups found and not found, keys expired and evicted,

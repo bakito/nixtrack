@@ -198,6 +198,7 @@ type Stats struct {
 	Error  string `json:"error,omitempty"`
 	Paused bool   `json:"paused,omitempty"` // nixtrack leaves the Redis alone after a failure
 
+	Server        string `json:"server,omitempty"` // Redis, Valkey or another server that speaks the protocol
 	Version       string `json:"version,omitempty"`
 	UptimeSeconds int64  `json:"uptimeSeconds,omitempty"`
 	Clients       int64  `json:"clients,omitempty"`
@@ -253,7 +254,8 @@ func (s *Redis) Stats(ctx context.Context) (*Stats, error) {
 		}
 	}
 	num := func(k string) int64 { n, _ := strconv.ParseInt(f[k], 10, 64); return n }
-	st.Version, st.Policy = f["redis_version"], f["maxmemory_policy"]
+	st.Server, st.Version = server(f)
+	st.Policy = f["maxmemory_policy"]
 	st.UptimeSeconds, st.Clients = num("uptime_in_seconds"), num("connected_clients")
 	st.UsedMemory, st.MaxMemory = num("used_memory"), num("maxmemory")
 	st.Hits, st.Misses = num("keyspace_hits"), num("keyspace_misses")
@@ -303,6 +305,38 @@ func (s *Redis) Stats(ctx context.Context) (*Stats, error) {
 		st.Packages = append(st.Packages, TrackedPackage{names[i], time.Unix(int64(z.Score), 0).UTC(), counts[i].Val()})
 	}
 	return st, s.userStats(ctx, st, time.Now())
+}
+
+// forks are the servers that speak the Redis protocol and name themselves in
+// INFO with a version field of their own, next to the redis_version they
+// report for compatibility.
+var forks = []struct{ field, name string }{
+	{"valkey_version", "Valkey"},
+	{"dragonfly_version", "Dragonfly"},
+	{"garnet_version", "Garnet"},
+	{"redict_version", "Redict"},
+	{"memurai_version", "Memurai"},
+	{"keydb_version", "KeyDB"},
+}
+
+// server tells from the fields of INFO which server answers, and its version.
+// Without a sign of anything else it is a Redis; without a version at all it
+// is unknown.
+func server(f map[string]string) (name, version string) {
+	for _, k := range forks {
+		if v := f[k.field]; v != "" {
+			return k.name, v
+		}
+	}
+	version = f["redis_version"]
+	switch n := f["server_name"]; {
+	case n != "" && !strings.EqualFold(n, "redis"):
+		// A server this list does not know: shown under the name it gives itself.
+		return strings.ToUpper(n[:1]) + n[1:], version
+	case version != "":
+		return "Redis", version
+	}
+	return "", ""
 }
 
 // userStats adds the users and their searches to st.

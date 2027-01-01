@@ -76,3 +76,21 @@ func TestHistoryBounds(t *testing.T) {
 		t.Errorf("old packages are still stored: %d", len(n))
 	}
 }
+
+func TestServer(t *testing.T) {
+	for _, c := range []struct {
+		info          map[string]string
+		name, version string
+	}{
+		{map[string]string{"redis_version": "8.0.2"}, "Redis", "8.0.2"},
+		{map[string]string{"redis_version": "7.2.4", "server_name": "valkey", "valkey_version": "8.1.1"}, "Valkey", "8.1.1"},
+		{map[string]string{"redis_version": "7.4.0", "dragonfly_version": "df-v1.30.0"}, "Dragonfly", "df-v1.30.0"},
+		{map[string]string{"redis_version": "7.2.0", "server_name": "other"}, "Other", "7.2.0"},
+		{map[string]string{"redis_version": "7.2.0", "server_name": "redis"}, "Redis", "7.2.0"},
+		{map[string]string{}, "", ""},
+	} {
+		if name, version := server(c.info); name != c.name || version != c.version {
+			t.Errorf("server(%v) = %q, %q; want %q, %q", c.info, name, version, c.name, c.version)
+		}
+	}
+}

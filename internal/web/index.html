@@ -138,7 +138,7 @@ async function stats(n){
  const rows=[kv('State',state[0]+(d.paused?', left alone by nixtrack for 30 seconds after a failure':''),state[1])];
  if(d.error)rows.push(kv('Error',d.error,'b'));
  if(d.state==='up'){const all=d.hits+d.misses;rows.push(
-  kv('Version',d.version||'unknown'),kv('Up for',span(d.uptimeSeconds||0)),kv('Clients',num(d.clients||0)),
+  kv('Server',d.server||'unknown'),kv('Version',d.version||'unknown'),kv('Up for',span(d.uptimeSeconds||0)),kv('Clients',num(d.clients||0)),
   kv('Memory',bytes(d.usedMemory||0)+(d.maxMemory?` of ${bytes(d.maxMemory)} (${Math.round(100*d.usedMemory/d.maxMemory)}%)`:', no limit set')),
   kv('When memory is full',d.policy||'unknown'),
   kv('Keys',`${num(d.keys)} in the database, ${num(d.cacheKeys)} cache entries of nixtrack`),
