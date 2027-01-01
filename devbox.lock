@@ -166,6 +166,44 @@
           "store_path": "/nix/store/nkir58jnz7z70872xmdfi04i7ndkpb0m-ko-0.19.1"
         }
       }
+    },
+    "zizmor@1.33.1": {
+      "last_modified": "2026-12-30T06:52:16Z",
+      "resolved": "github:NixOS/nixpkgs/c844c734907996d0ba3628f9b4815934b41e6248#zizmor",
+      "source": "devbox-search",
+      "version": "1.33.1",
+      "systems": {
+        "aarch64-darwin": {
+          "outputs": [
+            {
+              "name": "out",
+              "path": "/nix/store/5980x2lq7cy3rkjxqgx3q1z84nlx0rgi-zizmor-1.33.1",
+              "default": true
+            }
+          ],
+          "store_path": "/nix/store/5980x2lq7cy3rkjxqgx3q1z84nlx0rgi-zizmor-1.33.1"
+        },
+        "aarch64-linux": {
+          "outputs": [
+            {
+              "name": "out",
+              "path": "/nix/store/s84ld4m37n93n49xlpnwgljvh5hqf0fh-zizmor-1.33.1",
+              "default": true
+            }
+          ],
+          "store_path": "/nix/store/s84ld4m37n93n49xlpnwgljvh5hqf0fh-zizmor-1.33.1"
+        },
+        "x86_64-linux": {
+          "outputs": [
+            {
+              "name": "out",
+              "path": "/nix/store/kvq0ngipkivcnhq41gsanwai6099g953-zizmor-1.33.1",
+              "default": true
+            }
+          ],
+          "store_path": "/nix/store/kvq0ngipkivcnhq41gsanwai6099g953-zizmor-1.33.1"
+        }
+      }
     }
   }
 }

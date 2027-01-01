@@ -19,7 +19,13 @@ With [Task](https://taskfile.dev) (included in the devbox environment):
 Container image, built with [ko](https://ko.build) into the local Docker daemon:
 
     task image
-    docker run --rm -p 8080:8080 -e GITHUB_TOKEN ko.local/nixtrack -addr :8080
+    docker run --rm -p 8080:8080 -e GITHUB_TOKEN ghcr.io/bakito/nixtrack -addr :8080
+
+Released images are on ghcr.io, for `linux/amd64` and `linux/arm64`:
+
+    docker run --rm -p 8080:8080 -e GITHUB_TOKEN ghcr.io/bakito/nixtrack -addr :8080
+
+The image runs as the non-root user 65532.
 
 `-addr :8080` is needed in a container, because the default only listens on localhost.
 
@@ -31,6 +37,20 @@ on a trusted network.
 `GITHUB_TOKEN` is optional; a token without any scopes is enough. Without one,
 GitHub allows 60 API calls an hour, so GitHub data is cached for 15 minutes
 (3 minutes with a token). That covers one or two packages.
+
+## Release
+
+Pushing a `v*` tag runs `.github/workflows/release.yml`. It runs the tests,
+pushes `ghcr.io/bakito/nixtrack:<tag>` and `:latest`, fails if the image would
+run as root, and attaches a build provenance attestation.
+
+    git tag v0.1.0 && git push origin v0.1.0
+
+Verify an image:
+
+    gh attestation verify oci://ghcr.io/bakito/nixtrack:v0.1.0 --repo bakito/nixtrack
+
+Audit the workflow with `task zizmor`.
 
 ## Sources
 

@@ -1,5 +1,8 @@
 version: '3'
 
+vars:
+  IMAGE: ghcr.io/bakito/nixtrack
+
 tasks:
   default:
     desc: Lint, test and build
@@ -9,10 +12,16 @@ tasks:
       - task: build
 
   lint:
-    desc: Format and lint with golangci-lint
+    desc: Format and lint with golangci-lint, audit the workflows with zizmor
     cmds:
       - golangci-lint fmt
       - golangci-lint run ./...
+      - task: zizmor
+
+  zizmor:
+    desc: Audit the GitHub workflows with zizmor
+    cmds:
+      - zizmor --pedantic .github/
 
   test:
     desc: Run the tests
@@ -32,9 +41,23 @@ tasks:
       - nixtrack
 
   image:
-    desc: Build the container image with ko into the local Docker daemon (ko.local/nixtrack)
+    desc: Build the container image with ko into the local Docker daemon ({{.IMAGE}})
+    vars:
+      TARBALL:
+        sh: mktemp -u --suffix .tar
+    env:
+      KO_DOCKER_REPO: '{{.IMAGE}}'
     cmds:
-      - ko build --local --base-import-paths --tags latest .
+      - defer: rm -f {{.TARBALL}}
+      - ko build --bare --push=false --tags latest --tarball {{.TARBALL}} .
+      - docker load -i {{.TARBALL}}
+
+  image-push:
+    desc: Build the container image with ko and push it to {{.IMAGE}}
+    env:
+      KO_DOCKER_REPO: '{{.IMAGE}}'
+    cmds:
+      - ko build --bare --tags latest .
 
   run:
     desc: 'Run the app; pass flags after --, e.g. task run -- -pkg kubexporter'
