@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/google/go-github/v94/github"
+	"golang.org/x/oauth2/endpoints"
 
 	_ "embed"
 )
@@ -39,6 +40,7 @@ type entry struct {
 type App struct {
 	http        *http.Client
 	gh          *github.Client
+	ghOpts      []github.ClientOptionsFunc // everything but the token, for per-user clients
 	hasToken    bool
 	logs, hydra string
 	apiTTL      time.Duration
@@ -77,8 +79,8 @@ func memo[T any](ctx context.Context, a *App, key string, ttl time.Duration, fn 
 	a.sem <- struct{}{}
 	v, err := fn()
 	<-a.sem
-	if ctx.Err() != nil && err != nil {
-		return zero, err // do not cache a canceled request
+	if err != nil && (ctx.Err() != nil || userBad(ctx)) {
+		return zero, err // do not cache a canceled request or one made with a rejected user token
 	}
 	e.at, e.err = time.Now(), err
 	if err == nil {
@@ -151,7 +153,7 @@ func ghErr(err error) error {
 	case http.StatusNotFound:
 		return errNotFound
 	case http.StatusUnauthorized, http.StatusForbidden, http.StatusTooManyRequests:
-		return fmt.Errorf("GitHub API refused the request (HTTP %d), usually the rate limit or a bad GITHUB_TOKEN", code)
+		return fmt.Errorf("GitHub API refused the request (HTTP %d), usually the rate limit or a bad token", code)
 	}
 	return err
 }
@@ -220,7 +222,8 @@ var stableRe = regexp.MustCompile(`^refs/heads/nixos-(\d\d\.\d\d)$`)
 func (a *App) branches(ctx context.Context) ([]string, error) {
 	out := []string{"master", "nixos-unstable-small", "nixpkgs-unstable", "nixos-unstable"}
 	refs, err := memo(ctx, a, "gh:refs", 24*time.Hour, func() ([]*github.Reference, error) {
-		r, _, err := a.gh.Git.ListMatchingRefs(ctx, "NixOS", "nixpkgs", "heads/nixos-")
+		gh, _ := a.hub(ctx)
+		r, _, err := gh.Git.ListMatchingRefs(ctx, "NixOS", "nixpkgs", "heads/nixos-")
 		return r, ghErr(err)
 	})
 	var st []string
@@ -292,8 +295,9 @@ func (a *App) status(ctx context.Context, pkg string) *Status {
 			cw.Go(func() {
 				c := Channel{Name: b}
 				path := fmt.Sprintf("pkgs/by-name/%s/%s/package.nix", strings.ToLower(pkg[:min(2, len(pkg))]), pkg)
-				body, err := memo(ctx, a, "gh:file:"+b+":"+path, a.apiTTL, func() (string, error) {
-					f, _, _, err := a.gh.Repositories.GetContents(
+				gh, ttl := a.hub(ctx)
+				body, err := memo(ctx, a, "gh:file:"+b+":"+path, ttl, func() (string, error) {
+					f, _, _, err := gh.Repositories.GetContents(
 						ctx,
 						"NixOS",
 						"nixpkgs",
@@ -332,8 +336,9 @@ func (a *App) status(ctx context.Context, pkg string) *Status {
 		if owner == "" || repo == "" {
 			return
 		}
-		r, err := memo(ctx, a, "gh:release:"+owner+"/"+repo, a.apiTTL, func() (*github.RepositoryRelease, error) {
-			r, _, err := a.gh.Repositories.GetLatestRelease(ctx, owner, repo)
+		gh, ttl := a.hub(ctx)
+		r, err := memo(ctx, a, "gh:release:"+owner+"/"+repo, ttl, func() (*github.RepositoryRelease, error) {
+			r, _, err := gh.Repositories.GetLatestRelease(ctx, owner, repo)
 			return r, ghErr(err)
 		})
 		if err == nil {
@@ -381,8 +386,9 @@ func (a *App) runs(ctx context.Context, pkg string) ([]Run, error) {
 
 func (a *App) prs(ctx context.Context, pkg string) ([]PR, error) {
 	out := []PR{}
-	res, err := memo(ctx, a, "gh:search:"+pkg, a.apiTTL, func() (*github.IssuesSearchResult, error) {
-		r, _, err := a.gh.Search.Issues(ctx, "repo:NixOS/nixpkgs is:pr in:title "+pkg,
+	gh, ttl := a.hub(ctx)
+	res, err := memo(ctx, a, "gh:search:"+pkg, ttl, func() (*github.IssuesSearchResult, error) {
+		r, _, err := gh.Search.Issues(ctx, "repo:NixOS/nixpkgs is:pr in:title "+pkg,
 			&github.SearchOptions{Sort: "created", Order: "desc", PerPage: 30})
 		return r, ghErr(err)
 	})
@@ -406,8 +412,8 @@ func (a *App) prs(ctx context.Context, pkg string) ([]PR, error) {
 			p.Merged, p.State = &l.MergedAt.Time, "merged"
 		}
 		if p.State == "open" { // details only matter while it is open
-			d, err := memo(ctx, a, fmt.Sprintf("gh:pr:%d", p.Number), a.apiTTL, func() (*github.PullRequest, error) {
-				d, _, err := a.gh.PullRequests.Get(ctx, "NixOS", "nixpkgs", p.Number)
+			d, err := memo(ctx, a, fmt.Sprintf("gh:pr:%d", p.Number), ttl, func() (*github.PullRequest, error) {
+				d, _, err := gh.PullRequests.Get(ctx, "NixOS", "nixpkgs", p.Number)
 				return d, ghErr(err)
 			})
 			if err == nil {
@@ -459,6 +465,19 @@ func main() {
 		os.Exit(1)
 	}
 	h := a.routes(*pkg)
+	gc, err := githubFromEnv()
+	if err != nil {
+		slog.Error("invalid GitHub login configuration", "err", err)
+		os.Exit(1)
+	}
+	if gc != nil {
+		gl, err := newGHLogin(a, gc, endpoints.GitHub)
+		if err != nil {
+			slog.Error("cannot set up GitHub login", "err", err)
+			os.Exit(1)
+		}
+		h = gl.wrap(h)
+	}
 	oc, err := oidcFromEnv()
 	if err != nil {
 		slog.Error("invalid OIDC configuration", "err", err)
@@ -475,7 +494,7 @@ func main() {
 		h = au.wrap(h)
 	}
 	slog.Info("nixtrack listening", "url", "http://"+*addr, "defaultPackage", *pkg, "githubToken", a.hasToken,
-		"oidc", oc != nil)
+		"oidc", oc != nil, "githubLogin", gc != nil)
 	srv := &http.Server{Addr: *addr, Handler: h, ReadHeaderTimeout: 10 * time.Second}
 	slog.Error("server stopped", "err", srv.ListenAndServe())
 	os.Exit(1)
@@ -491,18 +510,19 @@ func newApp(token, ghBase string) (*App, error) {
 	}
 	hc := &http.Client{Timeout: 45 * time.Second}
 	opts := []github.ClientOptionsFunc{github.WithTimeout(hc.Timeout), github.WithUserAgent(userAgent)}
-	if token != "" {
-		opts = append(opts, github.WithAuthToken(token))
-	}
 	if ghBase != "" {
 		opts = append(opts, github.WithURLs(&ghBase, nil))
 	}
-	gh, err := github.NewClient(opts...)
+	all := opts
+	if token != "" {
+		all = append(slices.Clone(opts), github.WithAuthToken(token))
+	}
+	gh, err := github.NewClient(all...)
 	if err != nil {
 		return nil, err
 	}
 	return &App{
-		http: hc, gh: gh, hasToken: token != "", apiTTL: ttl,
+		http: hc, gh: gh, ghOpts: opts, hasToken: token != "", apiTTL: ttl,
 		logs: "https://nixpkgs-update-logs.nixos.org", hydra: "https://hydra.nixos.org",
 		cache: map[string]*entry{}, sem: make(chan struct{}, 8),
 	}, nil
@@ -531,7 +551,13 @@ func (a *App) routes(def string) http.Handler {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
-		if err := json.NewEncoder(w).Encode(a.status(r.Context(), pkg)); err != nil {
+		s := a.status(r.Context(), pkg)
+		if u := userOf(r.Context()); u != nil && u.bad.Load() {
+			// GitHub rejected the user's token: end that login and answer with the server's own access.
+			u.drop(w)
+			s = a.status(r.Context(), pkg)
+		}
+		if err := json.NewEncoder(w).Encode(s); err != nil {
 			slog.Warn("writing status", "pkg", pkg, "err", err)
 		}
 	})

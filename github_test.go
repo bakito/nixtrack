@@ -1,0 +1,183 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	"golang.org/x/oauth2"
+)
+
+// hubSite serves the app with GitHub login against a fake GitHub. auths
+// collects the Authorization headers of the API calls; revoked makes the
+// fake answer 401 to the user's token.
+type hubSite struct {
+	app     *httptest.Server
+	c       *http.Client
+	revoked atomic.Bool
+	mu      sync.Mutex
+	auths   map[string]int
+}
+
+func newHubSite(t *testing.T) *hubSite {
+	t.Helper()
+	h := &hubSite{auths: map[string]int{}}
+	a := fakeWith(t, false, func(w http.ResponseWriter, r *http.Request) bool {
+		p, auth := r.URL.Path, r.Header.Get("Authorization")
+		switch {
+		case p == "/login/oauth/access_token":
+			if r.FormValue("code") != "good" || r.FormValue("code_verifier") == "" {
+				http.Error(w, `{"error":"bad_verification_code"}`, http.StatusBadRequest)
+				return true
+			}
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"access_token":"usertok","token_type":"bearer"}`)
+		case auth == "Bearer usertok" && h.revoked.Load():
+			w.WriteHeader(http.StatusUnauthorized)
+		case p == "/user":
+			fmt.Fprint(w, `{"login":"alice"}`)
+		default:
+			if strings.HasPrefix(p, "/repos") || strings.HasPrefix(p, "/search") {
+				h.mu.Lock()
+				h.auths[auth]++
+				h.mu.Unlock()
+			}
+			return false
+		}
+		return true
+	})
+	h.app = httptest.NewUnstartedServer(nil)
+	h.app.Start()
+	t.Cleanup(h.app.Close)
+	gl, err := newGHLogin(a, &ghConfig{ClientID: "id", ClientSecret: "s3cret", RedirectURL: h.app.URL + ghCallback},
+		oauth2.Endpoint{AuthURL: a.logs + "/login/oauth/authorize", TokenURL: a.logs + "/login/oauth/access_token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.app.Config.Handler = gl.wrap(a.routes(""))
+	jar, _ := cookiejar.New(nil)
+	h.c = &http.Client{Jar: jar, CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	return h
+}
+
+func (h *hubSite) get(t *testing.T, path string) (int, string) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, h.app.URL+path, http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := h.c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	b, _ := io.ReadAll(res.Body)
+	if res.StatusCode == http.StatusFound {
+		return res.StatusCode, res.Header.Get("Location")
+	}
+	return res.StatusCode, strings.TrimSpace(string(b))
+}
+
+// login runs the flow and returns the callback path, for a replay.
+func (h *hubSite) login(t *testing.T) string {
+	t.Helper()
+	code, loc := h.get(t, "/auth/github/login?rd="+url.QueryEscape("/?pkg=kubexporter"))
+	u, err := url.Parse(loc)
+	if code != http.StatusFound || err != nil || u.Path != "/login/oauth/authorize" {
+		t.Fatalf("login redirect: %d %q %v", code, loc, err)
+	}
+	q := u.Query()
+	if q.Get("code_challenge_method") != "S256" || q.Get("state") == "" || q.Get("scope") != "" {
+		t.Fatalf("authorize request: %v", q)
+	}
+	cb := ghCallback + "?code=good&state=" + q.Get("state")
+	if code, loc := h.get(t, cb); code != http.StatusFound || loc != "/?pkg=kubexporter" {
+		t.Fatalf("callback: %d %q", code, loc)
+	}
+	return cb
+}
+
+func TestGitHubLogin(t *testing.T) {
+	h := newHubSite(t)
+	if code, body := h.get(t, "/api/user"); code != http.StatusOK || body != `{"login":""}` {
+		t.Fatalf("user before login: %d %q", code, body)
+	}
+	cb := h.login(t)
+	if _, body := h.get(t, "/api/user"); body != `{"login":"alice"}` {
+		t.Fatalf("user after login: %q", body)
+	}
+	if code, body := h.get(t, "/api/status?pkg=kubexporter"); code != http.StatusOK || !strings.Contains(body, `"errors":{}`) {
+		t.Fatalf("status: %d %s", code, body)
+	}
+	if n := h.auths["Bearer usertok"]; n == 0 || len(h.auths) != 1 {
+		t.Fatalf("API calls were not all made with the user's token: %v", h.auths)
+	}
+	// The flow cookie is spent: the same callback must not work twice.
+	if code, _ := h.get(t, cb); code != http.StatusBadRequest {
+		t.Fatalf("replayed callback: %d", code)
+	}
+	if code, loc := h.get(t, "/auth/github/logout?rd=//evil.example"); code != http.StatusFound || loc != "/" {
+		t.Fatalf("logout: %d %q", code, loc)
+	}
+	if _, body := h.get(t, "/api/user"); body != `{"login":""}` {
+		t.Fatalf("user after logout: %q", body)
+	}
+}
+
+func TestGitHubLoginRejected(t *testing.T) {
+	h := newHubSite(t)
+	_, loc := h.get(t, "/auth/github/login")
+	u, _ := url.Parse(loc)
+	state := u.Query().Get("state")
+	for name, c := range map[string]struct {
+		query string
+		want  int
+	}{
+		"wrong state": {"code=good&state=other", http.StatusBadRequest},
+		"wrong code":  {"code=bad&state=" + state, http.StatusForbidden},
+	} {
+		if code, _ := h.get(t, ghCallback+"?"+c.query); code != c.want {
+			t.Errorf("%s: got %d, want %d", name, code, c.want)
+		}
+		if _, body := h.get(t, "/api/user"); body != `{"login":""}` {
+			t.Errorf("%s: logged in: %q", name, body)
+		}
+	}
+}
+
+// A token GitHub no longer accepts ends the login, and the request is
+// answered with the server's own access.
+func TestGitHubTokenRevoked(t *testing.T) {
+	h := newHubSite(t)
+	h.login(t)
+	h.revoked.Store(true)
+	if code, body := h.get(t, "/api/status?pkg=kubexporter"); code != http.StatusOK || !strings.Contains(body, `"errors":{}`) {
+		t.Fatalf("status: %d %s", code, body)
+	}
+	if h.auths[""] == 0 || h.auths["Bearer usertok"] != 0 {
+		t.Fatalf("API calls: %v", h.auths)
+	}
+	if _, body := h.get(t, "/api/user"); body != `{"login":""}` {
+		t.Fatalf("still logged in: %q", body)
+	}
+}
+
+func TestGitHubCookieForged(t *testing.T) {
+	h := newHubSite(t)
+	u, _ := url.Parse(h.app.URL)
+	for _, v := range []string{"", "AAAA", strings.Repeat("A", 80)} {
+		h.c.Jar.SetCookies(u, []*http.Cookie{{Name: ghCookie, Value: v, Path: "/"}})
+		if _, body := h.get(t, "/api/user"); body != `{"login":""}` {
+			t.Fatalf("forged cookie %q: %q", v, body)
+		}
+	}
+}

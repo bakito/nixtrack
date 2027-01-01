@@ -39,8 +39,17 @@ var logs = map[string]string{
 
 func fake(t *testing.T, ghDown bool) *App {
 	t.Helper()
+	return fakeWith(t, ghDown, nil)
+}
+
+// fakeWith lets a test answer a request itself: pre returns true when it did.
+func fakeWith(t *testing.T, ghDown bool, pre func(http.ResponseWriter, *http.Request) bool) *App {
+	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
+		if pre != nil && pre(w, r) {
+			return
+		}
 		if ghDown && (strings.HasPrefix(p, "/repos") || strings.HasPrefix(p, "/search")) {
 			w.WriteHeader(http.StatusForbidden)
 			return

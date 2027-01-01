@@ -61,10 +61,36 @@ With a client secret, sessions survive restarts; without one they end when
 nixtrack restarts. `/auth/logout` ends the session in this browser only, not at
 the provider. Without a session, `/api/status` answers 401.
 
+## Login with GitHub
+
+Optional, and separate from the OIDC login: it does not restrict access. It adds
+a "Log in with GitHub" link to the page. For someone who is logged in, nixtrack
+reads GitHub with that person's own token and rate limit instead of
+`GITHUB_TOKEN`, and GitHub data is cached for 3 minutes.
+
+Create an [OAuth app](https://github.com/settings/developers) with the callback
+URL below, then set:
+
+| Variable | |
+|---|---|
+| `GITHUB_CLIENT_ID` | Client ID of the OAuth app |
+| `GITHUB_CLIENT_SECRET` | Client secret |
+| `GITHUB_REDIRECT_URL` | `https://<your host>/auth/github/callback`; the app's callback URL |
+
+No scopes are requested, so the token can only read public data. It is stored
+nowhere but in an encrypted cookie in the user's browser, for 30 days. Fetched
+data stays in the cache shared by all visitors; it is all public. If GitHub
+stops accepting the token, the login ends and the server's own access is used
+again. Logging out removes the cookie; the authorization itself can be revoked
+in the GitHub settings under Applications.
+
+With both logins configured, the OIDC login comes first.
+
 nixtrack itself speaks plain HTTP. Put it behind a TLS-terminating proxy and use
 an `https://` redirect URL, which also marks the cookies `Secure`.
 
-`GITHUB_TOKEN` is optional; a token without any scopes is enough. Without one,
+`GITHUB_TOKEN` is optional; a token without any scopes is enough. Without one
+(and without a GitHub login),
 GitHub allows 60 API calls an hour, so GitHub data is cached for 15 minutes
 (3 minutes with a token). That covers one or two packages.
 
