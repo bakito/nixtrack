@@ -442,7 +442,11 @@ func (a *App) build(ctx context.Context, pkg, system string) Build {
 }
 
 func main() {
-	addr := flag.String("addr", "127.0.0.1:8080", "listen address")
+	defAddr := "127.0.0.1:8080"
+	if v := os.Getenv("NIXTRACK_ADDR"); v != "" {
+		defAddr = v
+	}
+	addr := flag.String("addr", defAddr, "listen address; the default can be set with NIXTRACK_ADDR")
 	pkg := flag.String("pkg", "", "default package (optional)")
 	flag.Parse()
 	if *pkg != "" && !pkgRe.MatchString(*pkg) {
@@ -454,8 +458,25 @@ func main() {
 		slog.Error("cannot create GitHub client", "err", err)
 		os.Exit(1)
 	}
-	slog.Info("nixtrack listening", "url", "http://"+*addr, "defaultPackage", *pkg, "githubToken", a.hasToken)
-	srv := &http.Server{Addr: *addr, Handler: a.routes(*pkg), ReadHeaderTimeout: 10 * time.Second}
+	h := a.routes(*pkg)
+	oc, err := oidcFromEnv()
+	if err != nil {
+		slog.Error("invalid OIDC configuration", "err", err)
+		os.Exit(1)
+	}
+	if oc != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		au, err := newAuth(ctx, oc, a.http)
+		cancel()
+		if err != nil {
+			slog.Error("cannot set up OIDC login", "err", err)
+			os.Exit(1)
+		}
+		h = au.wrap(h)
+	}
+	slog.Info("nixtrack listening", "url", "http://"+*addr, "defaultPackage", *pkg, "githubToken", a.hasToken,
+		"oidc", oc != nil)
+	srv := &http.Server{Addr: *addr, Handler: h, ReadHeaderTimeout: 10 * time.Second}
 	slog.Error("server stopped", "err", srv.ListenAndServe())
 	os.Exit(1)
 }

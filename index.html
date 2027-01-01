@@ -51,7 +51,7 @@ let pkg=new URLSearchParams(location.search).get('pkg')||'',seq=0;
 const idle=()=>{document.title='Nixpkgs update tracker';$('h').textContent='Nixpkgs update tracker';$('sum').textContent='Enter a package name to see where it is in its update cycle.';$('st').replaceChildren();$('err').replaceChildren();$('m').hidden=true};
 async function load(){
  const n=++seq;let d;
- try{const r=await fetch('/api/status?pkg='+encodeURIComponent(pkg));if(!r.ok)throw Error(await r.text());if(r.status===204){if(n===seq)idle();return}d=await r.json()}
+ try{const r=await fetch('/api/status?pkg='+encodeURIComponent(pkg));if(r.status===401){location.reload();return}if(!r.ok)throw Error(await r.text());if(r.status===204){if(n===seq)idle();return}d=await r.json()}
  catch(e){if(n===seq){$('m').hidden=false;$('err').textContent='Could not load: '+e.message;if($('h').textContent==='Loading…')$('h').textContent='Could not load'}return}
  if(n!==seq)return;
  $('m').hidden=false;
