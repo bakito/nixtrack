@@ -307,7 +307,7 @@ nixtrack does not start with `-open-admin` and a login, or with `-open-admin`
 and `NIXTRACK_ADMINS`.
 
 An admin gets a "Stats" link at the top of the page. The view, also at
-`/?view=redis`, shows:
+`/?view=stats`, shows:
 
 - whether the Redis answers, its version, uptime and clients,
 - memory in use, the limit and what happens when it is full,
@@ -319,7 +319,7 @@ An admin gets a "Stats" link at the top of the page. The view, also at
 - the [logged-in users](#searches-of-logged-in-users), with the packages each
   of them searched.
 
-The data is at `/api/redis`. For everyone else, logged in or not, that path
+The data is at `/api/stats`. For everyone else, logged in or not, that path
 answers 404 and there is no link. Names are compared without regard to case.
 They are the ones the login gave, kept in its cookie: up to 30 days for GitHub,
 12 hours for OIDC. Someone named by OIDC user name or address may have to log

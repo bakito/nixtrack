@@ -174,7 +174,7 @@ func TestOpenAdmin(t *testing.T) {
 		a.Routes("").ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, http.NoBody))
 		return w.Code, strings.TrimSpace(w.Body.String())
 	}
-	for _, p := range []string{"/api/user", "/api/redis"} {
+	for _, p := range []string{"/api/user", "/api/stats"} {
 		if code, _ := get(p); code != http.StatusNotFound {
 			t.Fatalf("%s without admins: %d", p, code)
 		}
@@ -183,7 +183,7 @@ func TestOpenAdmin(t *testing.T) {
 	if code, body := get("/api/user"); code != http.StatusOK || body != `{"login":"","admin":true}` {
 		t.Fatalf("user: %d %q", code, body)
 	}
-	if code, body := get("/api/redis"); code != http.StatusOK || !strings.Contains(body, `"state":"off"`) {
+	if code, body := get("/api/stats"); code != http.StatusOK || !strings.Contains(body, `"state":"off"`) {
 		t.Fatalf("statistics: %d %s", code, body)
 	}
 }
@@ -253,7 +253,7 @@ func TestRedisStatsAccess(t *testing.T) {
 	}
 	h := a.Routes("")
 	get := func(name string) (int, string) {
-		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/redis", http.NoBody)
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/stats", http.NoBody)
 		if name != "" {
 			r = r.WithContext(login.WithUser(r.Context(), &login.User{Login: name}))
 		}
