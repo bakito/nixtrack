@@ -2,8 +2,8 @@
   "lockfile_version": "1",
   "packages": {
     "github:NixOS/nixpkgs/nixpkgs-unstable": {
-      "last_modified": "2026-12-17T07:46:21Z",
-      "resolved": "github:NixOS/nixpkgs/1e69be93f90631933f1b6cb823bc985c152d2575?lastModified=1797493581&narHash=sha256-HMxPvn%2BE8xe2pPmMSAfY5wTMsLiTMo8adcwFCTZ0T9A%3D"
+      "last_modified": "2026-12-31T06:48:56Z",
+      "resolved": "github:NixOS/nixpkgs/2996381a2e5e795cb45c4fa0d24255d4684a71f1?lastModified=1798699736&narHash=sha256-xQAWkXG5n1Reh5VymMyQsbUHhemRqeKTVYo7jw7jr1o%3D"
     },
     "go-task@3.53.1": {
       "last_modified": "2026-12-30T06:52:16Z",
@@ -120,8 +120,8 @@
       }
     },
     "govulncheck@1.11.0": {
-      "last_modified": "2026-12-17T07:46:21Z",
-      "resolved": "github:NixOS/nixpkgs/1e69be93f90631933f1b6cb823bc985c152d2575#govulncheck",
+      "last_modified": "2026-12-31T06:48:56Z",
+      "resolved": "github:NixOS/nixpkgs/2996381a2e5e795cb45c4fa0d24255d4684a71f1#govulncheck",
       "source": "devbox-search",
       "version": "1.11.0",
       "systems": {
@@ -129,31 +129,31 @@
           "outputs": [
             {
               "name": "out",
-              "path": "/nix/store/qvrlc95jxb4m14ahhg15p5y67m57rg2b-govulncheck-1.11.0",
+              "path": "/nix/store/8hh0n45iyxbz3ihkx2ffvlyaypfckjvc-govulncheck-1.11.0",
               "default": true
             }
           ],
-          "store_path": "/nix/store/qvrlc95jxb4m14ahhg15p5y67m57rg2b-govulncheck-1.11.0"
+          "store_path": "/nix/store/8hh0n45iyxbz3ihkx2ffvlyaypfckjvc-govulncheck-1.11.0"
         },
         "aarch64-linux": {
           "outputs": [
             {
               "name": "out",
-              "path": "/nix/store/9r54ijd2n95jpqdghp4aic18fwx4y7w4-govulncheck-1.11.0",
+              "path": "/nix/store/wqp3i6wx2bf3sjsnsplhiyyh2cj1lb0a-govulncheck-1.11.0",
               "default": true
             }
           ],
-          "store_path": "/nix/store/9r54ijd2n95jpqdghp4aic18fwx4y7w4-govulncheck-1.11.0"
+          "store_path": "/nix/store/wqp3i6wx2bf3sjsnsplhiyyh2cj1lb0a-govulncheck-1.11.0"
         },
         "x86_64-linux": {
           "outputs": [
             {
               "name": "out",
-              "path": "/nix/store/npfirq9a8a83xd5aybqjvb4icv4s4zya-govulncheck-1.11.0",
+              "path": "/nix/store/si9sgvz5dk0k3q5d3jhnxh8hd7vra86q-govulncheck-1.11.0",
               "default": true
             }
           ],
-          "store_path": "/nix/store/npfirq9a8a83xd5aybqjvb4icv4s4zya-govulncheck-1.11.0"
+          "store_path": "/nix/store/si9sgvz5dk0k3q5d3jhnxh8hd7vra86q-govulncheck-1.11.0"
         }
       }
     },
